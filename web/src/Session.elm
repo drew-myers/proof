@@ -66,6 +66,7 @@ module Session exposing
     )
 
 import Array exposing (Array)
+import Char
 import Dict exposing (Dict)
 import Diff exposing (DiffLine(..), Side(..))
 import Set exposing (Set)
@@ -183,6 +184,7 @@ type alias ChunkEdit =
     { chunkId : String
     , nextBase : Maybe String
     , nextCurrent : String
+    , sourceThreadId : Maybe String
     }
 
 
@@ -999,26 +1001,35 @@ applyChunkEdit edit session =
                         , lines = chunkLines nextBase nextCurrent
                     }
 
-                remapNewSide =
+                newSideMap =
                     if oldChunk.current == nextCurrent then
-                        identity
+                        Nothing
 
                     else
-                        remapAnchorWithMap (buildLineRemap (Diff.diffLines oldChunk.current nextCurrent)) nextRev
+                        Just (buildLineRemap (Diff.diffLines oldChunk.current nextCurrent))
 
-                remapOldSide =
+                oldSideRemap followReplacement anchor =
                     if oldChunk.base == nextBase then
-                        identity
+                        anchor
 
                     else
                         case ( oldChunk.base, nextBase ) of
                             ( Just oldB, Just newB ) ->
-                                remapAnchorWithMap (buildLineRemap (Diff.diffLines oldB newB)) nextRev
+                                remapAnchorWithMap (buildLineRemap (Diff.diffLines oldB newB)) nextRev followReplacement anchor
 
                             _ ->
-                                detachLineAnchor nextRev
+                                detachLineAnchor nextRev anchor
 
-                reconcileAnchor anchor =
+                reconcileAnchor maybeThreadId anchor =
+                    let
+                        followReplacement =
+                            case ( edit.sourceThreadId, maybeThreadId ) of
+                                ( Just srcId, Just tid ) ->
+                                    srcId == tid
+
+                                _ ->
+                                    False
+                    in
                     case anchor of
                         ChunkAnchor ->
                             ChunkAnchor
@@ -1029,10 +1040,15 @@ applyChunkEdit edit session =
                         LineAnchor info ->
                             case info.side of
                                 NewSide ->
-                                    remapNewSide anchor
+                                    case newSideMap of
+                                        Just lineMap ->
+                                            remapAnchorWithMap lineMap nextRev followReplacement anchor
+
+                                        Nothing ->
+                                            anchor
 
                                 OldSide ->
-                                    remapOldSide anchor
+                                    oldSideRemap followReplacement anchor
 
                 nextChunks =
                     List.map
@@ -1049,7 +1065,7 @@ applyChunkEdit edit session =
                     List.map
                         (\thread ->
                             if thread.chunkId == edit.chunkId then
-                                { thread | anchor = reconcileAnchor thread.anchor }
+                                { thread | anchor = reconcileAnchor (Just thread.id) thread.anchor }
 
                             else
                                 thread
@@ -1060,14 +1076,14 @@ applyChunkEdit edit session =
                     case session.interaction of
                         Composing comp ->
                             if comp.chunkId == edit.chunkId then
-                                Composing { comp | anchor = reconcileAnchor comp.anchor }
+                                Composing { comp | anchor = reconcileAnchor Nothing comp.anchor }
 
                             else
                                 session.interaction
 
                         ClosingComposer closing ->
                             if closing.chunkId == edit.chunkId then
-                                ClosingComposer { closing | anchor = reconcileAnchor closing.anchor }
+                                ClosingComposer { closing | anchor = reconcileAnchor Nothing closing.anchor }
 
                             else
                                 session.interaction
@@ -1092,29 +1108,35 @@ applyChunkEdit edit session =
                 )
 
 
-buildLineRemap : List DiffLine -> Dict Int (Maybe ( Int, Int ))
+type LineMapEntry
+    = LineSurvived Int String
+    | LineReplaced Int Int
+    | LineDeleted
+
+
+buildLineRemap : List DiffLine -> Dict Int LineMapEntry
 buildLineRemap diff =
     let
         flush removedNums addedNums acc =
             let
-                targetSpan =
+                entry =
                     case ( List.minimum addedNums, List.maximum addedNums ) of
                         ( Just lo, Just hi ) ->
-                            Just ( lo, hi )
+                            LineReplaced lo hi
 
                         _ ->
-                            Nothing
+                            LineDeleted
             in
-            List.foldl (\oldN dict -> Dict.insert oldN targetSpan dict) acc removedNums
+            List.foldl (\oldN dict -> Dict.insert oldN entry dict) acc removedNums
 
         step line ( removedNums, addedNums, acc ) =
             case line of
-                Context oldN newN _ ->
+                Context oldN newN txt ->
                     let
                         flushed =
                             flush removedNums addedNums acc
                     in
-                    ( [], [], Dict.insert oldN (Just ( newN, newN )) flushed )
+                    ( [], [], Dict.insert oldN (LineSurvived newN txt) flushed )
 
                 Removed oldN _ ->
                     ( oldN :: removedNums, addedNums, acc )
@@ -1128,31 +1150,78 @@ buildLineRemap diff =
     flush endRem endAdd endAcc
 
 
-remapAnchorWithMap : Dict Int (Maybe ( Int, Int )) -> Int -> Anchor -> Anchor
-remapAnchorWithMap lineMap nextRev anchor =
+isSubstantiveLine : String -> Bool
+isSubstantiveLine txt =
+    String.any Char.isAlphaNum txt
+
+
+remapAnchorWithMap : Dict Int LineMapEntry -> Int -> Bool -> Anchor -> Anchor
+remapAnchorWithMap lineMap nextRev followReplacement anchor =
     case anchor of
         LineAnchor info ->
             let
-                spans =
+                entries =
                     List.range info.startLine info.endLine
-                        |> List.filterMap (\oldN -> Dict.get oldN lineMap |> Maybe.andThen identity)
+                        |> List.filterMap (\oldN -> Dict.get oldN lineMap)
 
-                starts =
-                    List.map Tuple.first spans
+                hadSubstantiveOriginal =
+                    List.any isSubstantiveLine info.quotedLines
 
-                ends =
-                    List.map Tuple.second spans
+                hasSubstantiveSurvival =
+                    List.any
+                        (\entry ->
+                            case entry of
+                                LineSurvived _ txt ->
+                                    if hadSubstantiveOriginal then
+                                        isSubstantiveLine txt
+
+                                    else
+                                        True
+
+                                _ ->
+                                    False
+                        )
+                        entries
             in
-            case ( List.minimum starts, List.maximum ends ) of
-                ( Just nextStart, Just nextEnd ) ->
-                    LineAnchor
-                        { info
-                            | startLine = nextStart
-                            , endLine = nextEnd
-                        }
+            if not hasSubstantiveSurvival && not followReplacement then
+                detachLineAnchor nextRev anchor
 
-                _ ->
-                    detachLineAnchor nextRev anchor
+            else
+                let
+                    spanOf entry =
+                        case entry of
+                            LineSurvived newN _ ->
+                                Just ( newN, newN )
+
+                            LineReplaced lo hi ->
+                                if followReplacement then
+                                    Just ( lo, hi )
+
+                                else
+                                    Nothing
+
+                            LineDeleted ->
+                                Nothing
+
+                    spans =
+                        List.filterMap spanOf entries
+
+                    starts =
+                        List.map Tuple.first spans
+
+                    ends =
+                        List.map Tuple.second spans
+                in
+                case ( List.minimum starts, List.maximum ends ) of
+                    ( Just nextStart, Just nextEnd ) ->
+                        LineAnchor
+                            { info
+                                | startLine = nextStart
+                                , endLine = nextEnd
+                            }
+
+                    _ ->
+                        detachLineAnchor nextRev anchor
 
         _ ->
             anchor
@@ -1406,6 +1475,7 @@ acceptProposal threadId targetMsgId session =
                                                 { chunkId = chunk.id
                                                 , nextBase = chunk.base
                                                 , nextCurrent = match.nextCurrent
+                                                , sourceThreadId = Just thread.id
                                                 }
 
                                         ( ReplaceChunkChange rep, ReplaceApplicable ) ->
@@ -1413,6 +1483,7 @@ acceptProposal threadId targetMsgId session =
                                                 { chunkId = chunk.id
                                                 , nextBase = rep.base
                                                 , nextCurrent = rep.current
+                                                , sourceThreadId = Nothing
                                                 }
 
                                         ( _, ProposalAmbiguous count ) ->

@@ -569,6 +569,7 @@ suite =
                             { chunkId = "c1"
                             , nextBase = Just "line 1\nold line 2\nline 3\nline 4\nline 5"
                             , nextCurrent = "line 1\nnew line 2a\nnew line 2b\nnew line 2c\nline 3\nline 4\nline 5"
+                            , sourceThreadId = Nothing
                             }
                             s1
 
@@ -642,6 +643,7 @@ suite =
                         { chunkId = "c1"
                         , nextBase = Nothing
                         , nextCurrent = "alpha\ngamma\ndelta-v2\nepsilon"
+                        , sourceThreadId = Just "th-2"
                         }
                         s1
                 of
@@ -1117,6 +1119,7 @@ suite =
                         { chunkId = "c1"
                         , nextBase = Just "const a = 1;\nconst b = 2;\n"
                         , nextCurrent = "const header = 0;\nconst a = 1;\nconst b = 3;\n"
+                        , sourceThreadId = Nothing
                         }
                         s2
                 of
@@ -1177,4 +1180,84 @@ suite =
 
                     _ ->
                         Expect.fail "Expected legacy persisted JSON to decode cleanly"
+        , test "replace_chunk with unrelated code detaches line threads even when blank lines or braces match" <|
+            \_ ->
+                let
+                    authSess =
+                        Session.fromInit
+                            { sessionId = "prf_rewrite"
+                            , title = "Rewrite detach"
+                            , chunks =
+                                [ { id = "c1"
+                                  , title = "src/auth.ts"
+                                  , language = Just "typescript"
+                                  , base = Nothing
+                                  , current = "function requireAuth(header: string) {\n  if (!header) {\n    throw new Error('missing');\n  }\n\n  return header;\n}"
+                                  }
+                                ]
+                            , agentStatus = AgentIdle
+                            , events = []
+                            }
+                            Nothing
+                            False
+
+                    ( d1, _ ) =
+                        Session.startDrag "c1" NewSide 2 False authSess
+
+                    d2 =
+                        Session.updateDrag "c1" NewSide 5 d1
+
+                    ( d3, _ ) =
+                        Session.endDrag d2
+
+                    ( s1, _ ) =
+                        Session.submitComposer (Session.setComposerDraft "Check header" d3)
+
+                    ( o1, _ ) =
+                        Session.openChunkNote "c1" s1
+
+                    ( s2, _ ) =
+                        Session.submitComposer (Session.setComposerDraft "Rewrite as rate limiter" o1)
+
+                    ( s3, _ ) =
+                        Session.applyEvents
+                            [ AgentResponseEvent 1
+                                { responses =
+                                    [ { threadId = "th-2"
+                                      , body = "Swapped to token bucket"
+                                      , proposal =
+                                            Just
+                                                (ReplaceChunkProposalInput
+                                                    { base = Nothing
+                                                    , current = "function allow(tokens: number) {\n  if (tokens < 1) {\n    return false;\n  }\n\n  return true;\n}"
+                                                    }
+                                                )
+                                      }
+                                    ]
+                                }
+                            ]
+                            s2
+                in
+                case Session.acceptProposal "th-2" "msg-3" s3 of
+                    Ok ( s4, _ ) ->
+                        let
+                            th1Anchor =
+                                s4.threads |> List.head |> Maybe.map .anchor
+                        in
+                        Expect.equal
+                            (Just
+                                (DetachedAnchor
+                                    { originalSide = NewSide
+                                    , originalStartLine = 2
+                                    , originalEndLine = 5
+                                    , quotedLines = [ "  if (!header) {", "    throw new Error('missing');", "  }", "" ]
+                                    , originalRev = 0
+                                    , detachedAtRev = 1
+                                    }
+                                )
+                            )
+                            th1Anchor
+
+                    Err err ->
+                        Expect.fail ("Expected replace_chunk accept to succeed: " ++ err)
         ]

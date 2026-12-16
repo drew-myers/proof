@@ -74,15 +74,18 @@ const proofEditorTheme = EditorView.theme({
     backgroundColor: "var(--tint)",
     color: "var(--ink-soft)",
   },
-  ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
+  ".cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground": {
     backgroundColor: "var(--accent-wash)",
   },
   ".cm-cursor, .cm-dropCursor": {
     borderLeftColor: "var(--accent)",
     borderLeftWidth: "2px",
   },
-  ".cm-hx-block-cursor": {
+  ".cm-hx-block-cursor .cm-hx-cursor": {
     backgroundColor: "var(--accent)",
+    color: "var(--accent-ink)",
+  },
+  ".cm-hx-block-cursor .cm-hx-cursor span": {
     color: "var(--accent-ink)",
   },
   ".cm-panels": {
@@ -124,6 +127,7 @@ const proofEditorTheme = EditorView.theme({
     color: "var(--ink)",
     fontFamily: "var(--mono)",
     fontSize: "12px",
+    zIndex: "20",
   },
   ".cm-hx-selected-option": {
     backgroundColor: "var(--accent-wash)",

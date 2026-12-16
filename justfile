@@ -41,7 +41,7 @@ fmt-check:
 
 # Run TypeScript typechecks on web bridge and server modules
 typecheck:
-    tsc --noEmit --strict --target es2022 --module esnext --moduleResolution bundler --lib es2022,dom web/src/bridge.ts web/src/highlight.ts web/src/helix-editor.ts web/src/helix-languages.ts
+    tsc --noEmit --strict --target es2022 --module esnext --moduleResolution bundler --lib es2022,dom web/src/bridge.ts web/src/highlight.ts web/src/helix-editor.ts web/src/helix-languages.ts web/src/helix-motions.ts
     tsc --noEmit --strict --target es2022 --module nodenext --moduleResolution nodenext --allowImportingTsExtensions --skipLibCheck --typeRoots web/node_modules/@types --types node extension/server.ts extension/demo.ts
     esbuild extension/index.ts --bundle --platform=node --format=esm --external:@earendil-works/pi-coding-agent --external:typebox --outfile=/dev/null
 

@@ -15,6 +15,7 @@ import {
 import { tags } from "@lezer/highlight";
 import { commands, helix, pathRegister, type TypableCommand } from "codemirror-helix";
 import { resolveEditorLanguage } from "./helix-languages";
+import { longWordMotions } from "./helix-motions";
 
 class RelativeLineMarker extends GutterMarker {
   readonly label: string;
@@ -474,6 +475,7 @@ class HelixEditorElement extends HTMLElement {
         }),
         pathRegister.of(title),
         commands.of(helixCommands),
+        longWordMotions(),
         proofEditorTheme,
         EditorView.updateListener.of((update) => {
           if (!update.docChanged) {

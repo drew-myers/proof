@@ -12,7 +12,7 @@ import Proposal
         , ProposalDecision(..)
         , ReplaceBaseline(..)
         )
-import Session exposing (Message(..), PreparedTurn, SessionModel, Thread)
+import Session.Model exposing (Message(..), PreparedTurn, SessionModel, Thread)
 import Set
 
 

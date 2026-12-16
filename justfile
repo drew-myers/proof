@@ -13,7 +13,7 @@ build *FLAGS:
     cd web && elm make src/Main.elm {{FLAGS}} --output=dist/elm.js
     esbuild web/src/bridge.ts --bundle --format=iife --outfile=web/dist/bridge.js
     cp web/index.html web/dist/index.html
-    cp web/style.css web/dist/style.css
+    esbuild web/styles/main.css --bundle --outfile=web/dist/style.css
     cp web/favicon.svg web/dist/favicon.svg
 
 # Build optimized production bundle
@@ -22,7 +22,7 @@ build-release:
     cd web && elm make src/Main.elm --optimize --output=dist/elm.js
     esbuild web/src/bridge.ts --bundle --minify --format=iife --outfile=web/dist/bridge.js
     cp web/index.html web/dist/index.html
-    cp web/style.css web/dist/style.css
+    esbuild web/styles/main.css --bundle --minify --outfile=web/dist/style.css
     cp web/favicon.svg web/dist/favicon.svg
 
 # Run Elm unit tests

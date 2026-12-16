@@ -1,0 +1,146 @@
+/* Code & diff table — directly on pure white */
+
+.diff-scroll {
+  overflow-x: auto;
+  padding: 8px 0 4px;
+}
+
+.diff-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.col-num {
+  width: var(--col-num);
+}
+
+.col-marker {
+  width: var(--col-marker);
+}
+
+.col-code {
+  width: auto;
+}
+
+.diff-row td {
+  vertical-align: top;
+}
+
+.diff-row .line-num {
+  width: var(--col-num);
+  padding: 1px 10px 1px 6px;
+  text-align: right;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-light);
+  user-select: none;
+  cursor: pointer;
+}
+
+.diff-row .line-num-new {
+  border-right: 1px dotted var(--rule-mid);
+}
+
+.diff-row .line-num:hover {
+  color: var(--accent);
+  background: var(--accent-wash);
+}
+
+.diff-row .line-marker {
+  width: var(--col-marker);
+  text-align: center;
+  user-select: none;
+  padding: 1px 0;
+  font-weight: 500;
+}
+
+.diff-row .line-code {
+  padding: 1px 12px 1px var(--col-code-pad);
+  color: var(--ink);
+  overflow-x: visible;
+}
+
+.code-pre {
+  margin: 0;
+  font-family: inherit;
+  white-space: pre;
+}
+
+.tok-comment {
+  color: var(--tok-comment);
+  font-style: italic;
+}
+
+.tok-keyword {
+  color: var(--tok-keyword);
+  font-weight: 500;
+}
+
+.tok-string {
+  color: var(--tok-string);
+}
+
+.tok-type {
+  color: var(--tok-type);
+}
+
+.tok-literal {
+  color: var(--tok-literal);
+}
+
+.tok-title {
+  color: var(--tok-title);
+  font-weight: 500;
+}
+
+.tok-attr {
+  color: var(--tok-attr);
+}
+
+.tok-meta {
+  color: var(--tok-meta);
+}
+
+.diff-added .line-code,
+.diff-added .line-marker {
+  background: var(--add-bg);
+}
+
+.diff-added .line-num {
+  background: var(--add-gutter);
+  color: var(--add-ink);
+}
+
+.diff-added .line-marker {
+  color: var(--add-ink);
+}
+
+.diff-removed .line-code,
+.diff-removed .line-marker {
+  background: var(--del-bg);
+}
+
+.diff-removed .line-num {
+  background: var(--del-gutter);
+  color: var(--del-ink);
+}
+
+.diff-removed .line-marker {
+  color: var(--del-ink);
+}
+
+.diff-row.diff-selected .line-code,
+.diff-row.diff-selected .line-marker,
+.diff-row.diff-selected .line-num {
+  background: var(--accent-wash);
+}
+
+.diff-row.diff-selected td:first-child {
+  box-shadow: inset 2px 0 0 var(--accent);
+  color: var(--accent);
+}
+

@@ -1,0 +1,247 @@
+/* Chunks — unboxed, rule-divided sections */
+
+.chunk-card {
+  border-top: 1px solid var(--rule-ink);
+}
+
+.chunk-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  height: 46px;
+  padding: 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.chunk-toggle {
+  appearance: none;
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+  height: 100%;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+}
+
+.chunk-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--muted);
+  transition: color 120ms ease;
+}
+
+.chunk-chevron::before {
+  content: "";
+  width: 6.5px;
+  height: 6.5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform var(--motion-chevron) var(--ease-drawer);
+}
+
+.chunk-collapsed .chunk-chevron::before {
+  transform: translateX(-1px) rotate(-45deg);
+}
+
+.chunk-toggle:hover .chunk-chevron,
+.chunk-toggle:hover .chunk-title {
+  color: var(--accent);
+}
+
+/* Weighted section & thread drawers */
+
+.chunk-drawer {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows var(--motion-drawer) var(--ease-drawer),
+    opacity 220ms var(--ease-drawer);
+}
+
+.chunk-collapsed .chunk-drawer {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.chunk-drawer-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.thread-drawer,
+.composer-subdrawer {
+  display: grid;
+  grid-template-rows: 1fr;
+  animation: drawer-open var(--motion-drawer) var(--ease-drawer) both;
+}
+
+.composer-subdrawer {
+  margin-top: 20px;
+}
+
+.thread-drawer-closing {
+  animation: drawer-close var(--motion-drawer) var(--ease-drawer) forwards;
+  pointer-events: none;
+}
+
+.thread-drawer-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+@keyframes drawer-open {
+  from {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+  to {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+}
+
+@keyframes drawer-close {
+  from {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+  to {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+}
+
+@keyframes message-settle {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.chunk-folio {
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  min-width: 14px;
+}
+
+.chunk-title {
+  font-family: var(--mono);
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color 120ms ease;
+}
+
+.mode-badge {
+  font-family: var(--sans);
+  font-size: 10.5px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.mode-new {
+  color: var(--add-ink);
+}
+
+.chunk-header-right {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.chunk-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-shrink: 0;
+  font-family: var(--sans);
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+
+.chunk-action-slot {
+  display: grid;
+  grid-template-columns: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-columns var(--motion-drawer) var(--ease-drawer),
+    opacity 220ms var(--ease-drawer);
+}
+
+.chunk-action-slot-inner {
+  overflow: hidden;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.chunk-action-btn {
+  white-space: nowrap;
+  margin-left: 14px;
+  padding: 4px 0 4px 14px;
+  border-left: 1px dotted var(--rule-mid);
+  transform: translateX(0);
+  transition:
+    transform var(--motion-drawer) var(--ease-drawer),
+    color 120ms ease;
+}
+
+.chunk-action-btn:hover:not(:disabled) {
+  border-left-color: var(--rule-mid);
+}
+
+.chunk-collapsed .chunk-action-slot {
+  grid-template-columns: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.chunk-collapsed .chunk-action-btn {
+  transform: translateX(12px);
+}
+
+.thread-drawer-top {
+  background: var(--tint);
+  border-bottom: 1px solid var(--rule);
+}
+
+.chunk-top-threads {
+  padding: 10px 24px 12px calc(var(--col-num) * 2 + var(--col-marker) + var(--col-code-pad));
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.chunk-new .chunk-top-threads {
+  padding-left: calc(var(--col-num) + var(--col-marker) + var(--col-code-pad));
+}
+

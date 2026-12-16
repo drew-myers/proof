@@ -3,16 +3,18 @@ port module Main exposing (main)
 import Browser
 import Browser.Dom as Dom
 import Browser.Events
-import Codec
-import Html exposing (button, div, h1, header, main_, span, text)
-import Html.Attributes exposing (class, classList, disabled, title, type_)
-import Html.Events exposing (onClick)
+import Codec.Storage as StorageCodec
+import Codec.Wire as WireCodec
+import Html exposing (div, main_, text)
+import Html.Attributes exposing (class, classList)
 import Http
 import Json.Decode as Decode
 import Json.Encode as Encode
 import Process
 import Prompt
 import Session
+import Session.Composer as Composer
+import Session.Model
     exposing
         ( InitPayload
         , Interaction(..)
@@ -20,10 +22,16 @@ import Session
         , SessionModel
         , StatusPayload
         , TurnState(..)
+        , countPendingMessages
+        , hasEditedChunks
+        , hasUnsavedDrafts
         )
+import Session.Proposals as Proposals
+import Session.Turn as Turn
 import Task
 import Time
 import View
+import View.Msg as ViewMsg
 
 
 main : Program Encode.Value Model Msg
@@ -94,7 +102,7 @@ init flags =
                 |> Result.withDefault Encode.null
 
         ( saved, storageCorrupt ) =
-            case Codec.decodePersistedState savedRaw of
+            case StorageCodec.decodePersistedState savedRaw of
                 Ok maybePersisted ->
                     ( maybePersisted, False )
 
@@ -113,7 +121,7 @@ init flags =
 
 
 type SessionMsg
-    = FromView View.Msg
+    = FromView ViewMsg.Msg
     | DragEnd
     | FinishCloseComposer Int
     | TriggerAgentTurn
@@ -186,7 +194,7 @@ update msg model =
             ( { model | phase = Ready NotClosing session }
             , Cmd.batch
                 [ persistCmd
-                , requestHighlights (Codec.encodeHighlightJobs session.chunks)
+                , requestHighlights (WireCodec.encodeHighlightJobs session.chunks)
                 ]
             )
 
@@ -196,7 +204,7 @@ update msg model =
             )
 
         ( HighlightsReceived rawValue, Ready closeFlow session ) ->
-            case Codec.decodeHighlights rawValue of
+            case WireCodec.decodeHighlights rawValue of
                 Ok results ->
                     ( { model | phase = Ready closeFlow (Session.applyHighlights results session) }
                     , Cmd.none
@@ -209,8 +217,8 @@ update msg model =
             if session.turnState /= Idle || isSubmittingClose closeFlow then
                 ( model, Cmd.none )
 
-            else if Session.hasUnsavedDrafts session then
-                ( { model | phase = Ready NotClosing (Session.revealActiveDraftGuard session) }
+            else if hasUnsavedDrafts session then
+                ( { model | phase = Ready NotClosing (Composer.revealActiveDraftGuard session) }
                 , Cmd.none
                 )
 
@@ -237,7 +245,7 @@ update msg model =
             if session.turnState /= Idle || isSubmittingClose closeFlow then
                 ( model, Cmd.none )
 
-            else if List.isEmpty session.threads && not (Session.hasUnsavedDrafts session) && not (Session.hasEditedChunks session) then
+            else if List.isEmpty session.threads && not (hasUnsavedDrafts session) && not (hasEditedChunks session) then
                 ( { model | phase = Ready SubmittingDiscard { session | error = Nothing } }
                 , postDiscard
                 )
@@ -307,7 +315,7 @@ updateSession msg session =
         DragEnd ->
             let
                 ( nextSession, shouldFocus ) =
-                    Session.endDrag session
+                    Composer.endDrag session
             in
             ( nextSession
             , if shouldFocus then
@@ -318,21 +326,21 @@ updateSession msg session =
             )
 
         FinishCloseComposer token ->
-            ( Session.finishCloseComposer token session, Cmd.none )
+            ( Composer.finishCloseComposer token session, Cmd.none )
 
         TriggerAgentTurn ->
             startAgentTurn session
 
         AgentTurnPosted (Ok ()) ->
-            ( Session.confirmTurnSent session, Cmd.none )
+            ( Turn.confirmTurnSent session, Cmd.none )
 
         AgentTurnPosted (Err err) ->
-            ( Session.failTurnPost (httpErrorToString err) session, Cmd.none )
+            ( Turn.failTurnPost (httpErrorToString err) session, Cmd.none )
 
         PollTick _ ->
             let
                 ( nextSession, maybeTurnId ) =
-                    Session.beginPoll session
+                    Turn.beginPoll session
             in
             case maybeTurnId of
                 Just turnId ->
@@ -346,19 +354,19 @@ updateSession msg session =
                 mapped =
                     Result.mapError httpErrorToString result
             in
-            ( Session.handleStatusPoll turnId mapped session, Cmd.none )
+            ( Turn.handleStatusPoll turnId mapped session, Cmd.none )
 
         DismissError ->
             ( { session | error = Nothing }, Cmd.none )
 
 
-updateViewMsg : View.Msg -> SessionModel -> ( SessionModel, Cmd Msg )
+updateViewMsg : ViewMsg.Msg -> SessionModel -> ( SessionModel, Cmd Msg )
 updateViewMsg viewMsg session =
     case viewMsg of
-        View.DragStart chunkId side lineNum shiftKey ->
+        ViewMsg.DragStart chunkId side lineNum shiftKey ->
             let
                 ( nextSession, shouldFocus ) =
-                    Session.startDrag chunkId side lineNum shiftKey session
+                    Composer.startDrag chunkId side lineNum shiftKey session
             in
             ( nextSession
             , if shouldFocus then
@@ -368,16 +376,16 @@ updateViewMsg viewMsg session =
                 Cmd.none
             )
 
-        View.DragEnter chunkId side lineNum ->
-            ( Session.updateDrag chunkId side lineNum session, Cmd.none )
+        ViewMsg.DragEnter chunkId side lineNum ->
+            ( Composer.updateDrag chunkId side lineNum session, Cmd.none )
 
-        View.ToggleChunk chunkId ->
-            ( Session.toggleChunk chunkId session, Cmd.none )
+        ViewMsg.ToggleChunk chunkId ->
+            ( Composer.toggleChunk chunkId session, Cmd.none )
 
-        View.OpenChunkComment chunkId ->
+        ViewMsg.OpenChunkComment chunkId ->
             let
                 ( nextSession, shouldFocus ) =
-                    Session.openChunkNote chunkId session
+                    Composer.openChunkNote chunkId session
             in
             ( nextSession
             , if shouldFocus then
@@ -387,19 +395,19 @@ updateViewMsg viewMsg session =
                 Cmd.none
             )
 
-        View.UpdateComposerDraft textValue ->
-            ( Session.setComposerDraft textValue session, Cmd.none )
+        ViewMsg.UpdateComposerDraft textValue ->
+            ( Composer.setComposerDraft textValue session, Cmd.none )
 
-        View.SubmitComposer ->
-            ( Session.submitComposer session, Cmd.none )
+        ViewMsg.SubmitComposer ->
+            ( Composer.submitComposer session, Cmd.none )
 
-        View.SubmitComposerAndSend ->
-            session |> Session.submitComposer |> startAgentTurn
+        ViewMsg.SubmitComposerAndSend ->
+            session |> Composer.submitComposer |> startAgentTurn
 
-        View.CancelComposer ->
+        ViewMsg.CancelComposer ->
             let
                 ( nextSession, maybeToken ) =
-                    Session.cancelComposer session
+                    Composer.cancelComposer session
             in
             ( nextSession
             , case maybeToken of
@@ -410,35 +418,35 @@ updateViewMsg viewMsg session =
                     Cmd.none
             )
 
-        View.ToggleThread threadId ->
-            ( Session.toggleThread threadId session, Cmd.none )
+        ViewMsg.ToggleThread threadId ->
+            ( Composer.toggleThread threadId session, Cmd.none )
 
-        View.ToggleResolveThread threadId ->
-            ( Session.toggleResolveThread threadId session, Cmd.none )
+        ViewMsg.ToggleResolveThread threadId ->
+            ( Composer.toggleResolveThread threadId session, Cmd.none )
 
-        View.UpdateReplyDraft threadId textValue ->
-            ( Session.updateReplyDraft threadId textValue session, Cmd.none )
+        ViewMsg.UpdateReplyDraft threadId textValue ->
+            ( Composer.updateReplyDraft threadId textValue session, Cmd.none )
 
-        View.SubmitReply threadId ->
-            ( Session.addReply threadId session, Cmd.none )
+        ViewMsg.SubmitReply threadId ->
+            ( Composer.addReply threadId session, Cmd.none )
 
-        View.SubmitReplyAndSend threadId ->
-            session |> Session.addReply threadId |> startAgentTurn
+        ViewMsg.SubmitReplyAndSend threadId ->
+            session |> Composer.addReply threadId |> startAgentTurn
 
-        View.AcceptProposal threadId msgId ->
-            case Session.acceptProposal threadId msgId session of
+        ViewMsg.AcceptProposal threadId msgId ->
+            case Proposals.acceptProposal threadId msgId session of
                 Ok ( nextSession, updatedChunk ) ->
                     ( nextSession
-                    , requestHighlights (Codec.encodeHighlightJobs [ updatedChunk ])
+                    , requestHighlights (WireCodec.encodeHighlightJobs [ updatedChunk ])
                     )
 
                 Err errMsg ->
                     ( { session | error = Just errMsg }, Cmd.none )
 
-        View.StartRejectProposal threadId msgId ->
+        ViewMsg.StartRejectProposal threadId msgId ->
             let
                 ( nextSession, shouldFocus ) =
-                    Session.startRejectProposal threadId msgId session
+                    Proposals.startRejectProposal threadId msgId session
             in
             ( nextSession
             , if shouldFocus then
@@ -448,28 +456,28 @@ updateViewMsg viewMsg session =
                 Cmd.none
             )
 
-        View.UpdateRejectReason textValue ->
-            ( Session.setRejectReason textValue session, Cmd.none )
+        ViewMsg.UpdateRejectReason textValue ->
+            ( Proposals.setRejectReason textValue session, Cmd.none )
 
-        View.SubmitRejectProposal ->
-            ( Session.submitRejectProposal session, Cmd.none )
+        ViewMsg.SubmitRejectProposal ->
+            ( Proposals.submitRejectProposal session, Cmd.none )
 
-        View.SubmitRejectProposalAndSend ->
-            session |> Session.submitRejectProposal |> startAgentTurn
+        ViewMsg.SubmitRejectProposalAndSend ->
+            session |> Proposals.submitRejectProposal |> startAgentTurn
 
-        View.CancelRejectProposal ->
-            ( Session.cancelRejectProposal session, Cmd.none )
+        ViewMsg.CancelRejectProposal ->
+            ( Proposals.cancelRejectProposal session, Cmd.none )
 
-        View.DismissProposal threadId msgId ->
-            ( Session.dismissProposal threadId msgId session, Cmd.none )
+        ViewMsg.DismissProposal threadId msgId ->
+            ( Proposals.dismissProposal threadId msgId session, Cmd.none )
 
-        View.RequestProposalFix threadId msgId ->
-            ( Session.requestProposalFix threadId msgId session, Cmd.none )
+        ViewMsg.RequestProposalFix threadId msgId ->
+            ( Proposals.requestProposalFix threadId msgId session, Cmd.none )
 
 
 startAgentTurn : SessionModel -> ( SessionModel, Cmd Msg )
 startAgentTurn session =
-    case Session.prepareTurn session of
+    case Turn.prepareTurn session of
         Nothing ->
             ( session, Cmd.none )
 
@@ -478,7 +486,7 @@ startAgentTurn session =
                 prompt =
                     Prompt.formatTurnPrompt session prepared
             in
-            ( Session.markTurnSending prepared session
+            ( Turn.markTurnSending prepared session
             , postAgentTurn prompt prepared.threadIds
             )
 
@@ -487,7 +495,7 @@ persistSession : SessionModel -> Cmd Msg
 persistSession session =
     saveState
         { sessionId = session.sessionId
-        , payload = Codec.encodePersistedState (Session.toPersisted session)
+        , payload = StorageCodec.encodePersistedState (Session.toPersisted session)
         }
 
 
@@ -572,7 +580,7 @@ fetchInit : Cmd Msg
 fetchInit =
     Http.get
         { url = "/api/init"
-        , expect = Http.expectJson InitLoaded Codec.initPayloadDecoder
+        , expect = Http.expectJson InitLoaded WireCodec.initPayloadDecoder
         }
 
 
@@ -595,7 +603,7 @@ fetchStatus : Int -> Int -> Cmd Msg
 fetchStatus turnId afterSeq =
     Http.get
         { url = "/api/status?after=" ++ String.fromInt afterSeq
-        , expect = Http.expectJson (ForSession << StatusPolled turnId) Codec.statusPayloadDecoder
+        , expect = Http.expectJson (ForSession << StatusPolled turnId) WireCodec.statusPayloadDecoder
         }
 
 
@@ -666,30 +674,6 @@ view model =
 
         Ready closeFlow session ->
             let
-                pendingCount =
-                    Session.countPendingMessages session.threads
-
-                isClosing =
-                    isSubmittingClose closeFlow
-
-                isBusy =
-                    session.turnState /= Idle || isClosing
-
-                buttonLabel =
-                    case session.turnState of
-                        Idle ->
-                            if pendingCount > 0 then
-                                "Agent Turn (" ++ String.fromInt pendingCount ++ ")"
-
-                            else
-                                "Agent Turn"
-
-                        Sending _ ->
-                            "Agent Turn"
-
-                        Polling _ ->
-                            "Agent Turn"
-
                 isDragging =
                     case session.interaction of
                         Dragging _ ->
@@ -697,92 +681,26 @@ view model =
 
                         _ ->
                             False
-
-                discardControl =
-                    case closeFlow of
-                        ConfirmingDiscard ->
-                            div [ class "discard-confirm" ]
-                                [ button
-                                    [ type_ "button"
-                                    , class "btn btn-subtle"
-                                    , onClick CancelDiscard
-                                    ]
-                                    [ text "Cancel" ]
-                                , button
-                                    [ type_ "button"
-                                    , class "btn btn-danger"
-                                    , onClick ConfirmDiscard
-                                    ]
-                                    [ text "Confirm Discard" ]
-                                ]
-
-                        _ ->
-                            button
-                                [ type_ "button"
-                                , class "btn btn-subtle btn-discard"
-                                , disabled isBusy
-                                , onClick ClickDiscard
-                                ]
-                                [ text
-                                    (if closeFlow == SubmittingDiscard then
-                                        "Discarding..."
-
-                                     else
-                                        "Discard"
-                                    )
-                                ]
             in
             { title = session.title
             , body =
                 [ div [ class "shell", classList [ ( "dragging-lines", isDragging ) ] ]
-                    [ header [ class "topbar" ]
-                        [ div [ class "topbar-inner" ]
-                            [ div [ class "topbar-left" ]
-                                [ div [ class "masthead-kicker" ]
-                                    [ span [ class "brand" ] [ text "proof" ]
-                                    , span [ class "masthead-sep" ] [ text "/" ]
-                                    , span [ class "masthead-sub" ] [ text "review" ]
-                                    ]
-                                , h1 [ class "session-title" ] [ text session.title ]
-                                ]
-                            , div [ class "topbar-right" ]
-                                [ View.viewThemeToggle model.isDark ToggleTheme
-                                , discardControl
-                                , button
-                                    [ type_ "button"
-                                    , class "btn btn-finish"
-                                    , disabled isBusy
-                                    , title "Finalize review and send back to pi"
-                                    , onClick ClickFinish
-                                    ]
-                                    [ text
-                                        (if closeFlow == SubmittingFinish then
-                                            "Finishing..."
-
-                                         else
-                                            "Finish"
-                                        )
-                                    ]
-                                , button
-                                    [ type_ "button"
-                                    , class "btn btn-primary"
-                                    , classList [ ( "btn-busy", session.turnState /= Idle ), ( "btn-ready", not isBusy && pendingCount > 0 ) ]
-                                    , disabled (isBusy || pendingCount == 0)
-                                    , title "Send to agent (Cmd/Ctrl+Shift+Enter)"
-                                    , onClick (ForSession TriggerAgentTurn)
-                                    ]
-                                    (if session.turnState /= Idle then
-                                        [ span [] [ text buttonLabel ]
-                                        , span [ class "shuttle-track" ]
-                                            [ span [ class "shuttle-block" ] [] ]
-                                        ]
-
-                                     else
-                                        [ text buttonLabel ]
-                                    )
-                                ]
-                            ]
-                        ]
+                    [ View.viewTopbar
+                        { title = session.title
+                        , isDark = model.isDark
+                        , pendingCount = countPendingMessages session.threads
+                        , turnBusy = session.turnState /= Idle
+                        , isClosing = isSubmittingClose closeFlow
+                        , confirmingDiscard = closeFlow == ConfirmingDiscard
+                        , submittingFinish = closeFlow == SubmittingFinish
+                        , submittingDiscard = closeFlow == SubmittingDiscard
+                        , onToggleTheme = ToggleTheme
+                        , onClickDiscard = ClickDiscard
+                        , onCancelDiscard = CancelDiscard
+                        , onConfirmDiscard = ConfirmDiscard
+                        , onClickFinish = ClickFinish
+                        , onTriggerAgentTurn = ForSession TriggerAgentTurn
+                        }
                     , View.viewBanners (ForSession DismissError) session
                     , main_ [ class "content" ]
                         (List.indexedMap

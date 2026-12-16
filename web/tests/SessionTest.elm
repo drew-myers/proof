@@ -3,7 +3,7 @@ module SessionTest exposing (suite)
 import Anchor exposing (Anchor(..), AnchorPosition(..))
 import Array
 import Chunk exposing (EditOrigin(..))
-import Codec
+import Codec.Storage as StorageCodec
 import Dict
 import Diff exposing (Side(..))
 import Expect
@@ -17,6 +17,8 @@ import Proposal
         , ReplaceBaseline(..)
         )
 import Session
+import Session.Composer as Composer
+import Session.Model as SessionModel
     exposing
         ( AgentStatus(..)
         , Interaction(..)
@@ -25,6 +27,9 @@ import Session
         , SessionModel
         , TurnState(..)
         )
+import Session.Placement as Placement
+import Session.Proposals as Proposals
+import Session.Turn as Turn
 import Set
 import Test exposing (Test, describe, test)
 
@@ -52,20 +57,20 @@ addLineNote : SessionModel -> String -> SessionModel
 addLineNote session body =
     let
         ( s1, _ ) =
-            Session.startDrag "c1" NewSide 2 False session
+            Composer.startDrag "c1" NewSide 2 False session
 
         ( s2, _ ) =
-            Session.endDrag s1
+            Composer.endDrag s1
 
         s3 =
-            Session.setComposerDraft body s2
+            Composer.setComposerDraft body s2
     in
-    Session.submitComposer s3
+    Composer.submitComposer s3
 
 
-sendAndDeliver : List Session.ThreadReply -> SessionModel -> SessionModel
+sendAndDeliver : List SessionModel.ThreadReply -> SessionModel -> SessionModel
 sendAndDeliver replies session =
-    case Session.prepareTurn session of
+    case Turn.prepareTurn session of
         Nothing ->
             session
 
@@ -73,16 +78,16 @@ sendAndDeliver replies session =
             let
                 sent =
                     session
-                        |> Session.markTurnSending prepared
-                        |> Session.confirmTurnSent
+                        |> Turn.markTurnSending prepared
+                        |> Turn.confirmTurnSent
 
                 ( polling, maybeTurnId ) =
-                    Session.beginPoll sent
+                    Turn.beginPoll sent
 
                 turnId =
                     Maybe.withDefault 0 maybeTurnId
             in
-            Session.handleStatusPoll
+            Turn.handleStatusPoll
                 turnId
                 (Ok
                     { agentStatus = AgentIdle
@@ -102,17 +107,17 @@ suite =
                         addLineNote sampleSession "Should b be 3?"
 
                     s3 =
-                        case Session.prepareTurn s1 of
+                        case Turn.prepareTurn s1 of
                             Just prepared ->
                                 s1
-                                    |> Session.markTurnSending prepared
-                                    |> Session.failTurnPost "Network error"
+                                    |> Turn.markTurnSending prepared
+                                    |> Turn.failTurnPost "Network error"
 
                             Nothing ->
                                 s1
                 in
                 Expect.all
-                    [ \s -> Expect.equal 1 (Session.countPendingMessages s.threads)
+                    [ \s -> Expect.equal 1 (SessionModel.countPendingMessages s.threads)
                     , \s -> Expect.equal Idle s.turnState
                     ]
                     s3
@@ -123,26 +128,26 @@ suite =
                         addLineNote sampleSession "Any thoughts?"
 
                     s2 =
-                        case Session.prepareTurn s1 of
+                        case Turn.prepareTurn s1 of
                             Just prepared ->
                                 s1
-                                    |> Session.markTurnSending prepared
-                                    |> Session.confirmTurnSent
+                                    |> Turn.markTurnSending prepared
+                                    |> Turn.confirmTurnSent
 
                             Nothing ->
                                 s1
 
                     ( s2Polling, maybeTurnId ) =
-                        Session.beginPoll s2
+                        Turn.beginPoll s2
 
                     turnId =
                         Maybe.withDefault 0 maybeTurnId
 
                     s3 =
-                        Session.handleStatusPoll turnId (Ok { agentStatus = AgentIdle, events = [] }) s2Polling
+                        Turn.handleStatusPoll turnId (Ok { agentStatus = AgentIdle, events = [] }) s2Polling
                 in
                 Expect.all
-                    [ \s -> Expect.equal 1 (Session.countPendingMessages s.threads)
+                    [ \s -> Expect.equal 1 (SessionModel.countPendingMessages s.threads)
                     , \s -> Expect.equal Idle s.turnState
                     , \s -> Expect.notEqual Nothing s.error
                     ]
@@ -154,23 +159,23 @@ suite =
                         addLineNote sampleSession "Check this"
 
                     s2 =
-                        case Session.prepareTurn s1 of
+                        case Turn.prepareTurn s1 of
                             Just prepared ->
                                 s1
-                                    |> Session.markTurnSending prepared
-                                    |> Session.confirmTurnSent
+                                    |> Turn.markTurnSending prepared
+                                    |> Turn.confirmTurnSent
 
                             Nothing ->
                                 s1
 
                     ( s2Polling, maybeTurnId ) =
-                        Session.beginPoll s2
+                        Turn.beginPoll s2
 
                     turnId =
                         Maybe.withDefault 0 maybeTurnId
 
                     s3 =
-                        Session.handleStatusPoll
+                        Turn.handleStatusPoll
                             turnId
                             (Ok
                                 { agentStatus = AgentThinking
@@ -180,10 +185,10 @@ suite =
                             s2Polling
 
                     ( s3Polling, _ ) =
-                        Session.beginPoll s3
+                        Turn.beginPoll s3
 
                     s4 =
-                        Session.handleStatusPoll
+                        Turn.handleStatusPoll
                             turnId
                             (Ok
                                 { agentStatus = AgentIdle
@@ -206,7 +211,7 @@ suite =
             \_ ->
                 let
                     s2 =
-                        Session.handleStatusPoll
+                        Turn.handleStatusPoll
                             99
                             (Ok { agentStatus = AgentThinking, events = [] })
                             sampleSession
@@ -216,16 +221,16 @@ suite =
             \_ ->
                 let
                     ( s1, _ ) =
-                        Session.startDrag "c1" NewSide 1 False sampleSession
+                        Composer.startDrag "c1" NewSide 1 False sampleSession
 
                     ( s2, _ ) =
-                        Session.endDrag s1
+                        Composer.endDrag s1
 
                     s3 =
-                        Session.setComposerDraft "Important unsaved draft" s2
+                        Composer.setComposerDraft "Important unsaved draft" s2
 
                     ( s4, _ ) =
-                        Session.startDrag "c1" NewSide 2 False s3
+                        Composer.startDrag "c1" NewSide 2 False s3
                 in
                 case s4.interaction of
                     Composing comp ->
@@ -241,19 +246,19 @@ suite =
             \_ ->
                 let
                     ( s1, _ ) =
-                        Session.openChunkNote "c1" sampleSession
+                        Composer.openChunkNote "c1" sampleSession
 
                     ( s2, maybeToken ) =
-                        Session.cancelComposer s1
+                        Composer.cancelComposer s1
 
                     token =
                         Maybe.withDefault 0 maybeToken
 
                     ( s3, _ ) =
-                        Session.openChunkNote "c1" s2
+                        Composer.openChunkNote "c1" s2
 
                     s4 =
-                        Session.finishCloseComposer token s3
+                        Composer.finishCloseComposer token s3
                 in
                 case s4.interaction of
                     Composing _ ->
@@ -261,13 +266,13 @@ suite =
 
                     _ ->
                         Expect.fail "Stale close token should not clear a new composer"
-        , test "Session.prepareTurn and Prompt.formatTurnPrompt capture exact threadIds and messageIds" <|
+        , test "Turn.prepareTurn and Prompt.formatTurnPrompt capture exact threadIds and messageIds" <|
             \_ ->
                 let
                     s1 =
                         addLineNote sampleSession "Check line 2"
                 in
-                case Session.prepareTurn s1 of
+                case Turn.prepareTurn s1 of
                     Just prepared ->
                         let
                             prompt =
@@ -289,10 +294,10 @@ suite =
                         addLineNote sampleSession "Fix typo"
 
                     s2 =
-                        Session.toggleResolveThread "th-1" s1
+                        Composer.toggleResolveThread "th-1" s1
 
                     s3 =
-                        Session.toggleResolveThread "th-1" s2
+                        Composer.toggleResolveThread "th-1" s2
 
                     isResolved s =
                         s.threads |> List.head |> Maybe.map .resolved |> Maybe.withDefault False
@@ -309,10 +314,10 @@ suite =
                 let
                     s1 =
                         addLineNote sampleSession "Check this"
-                            |> Session.toggleThread "th-1"
+                            |> Composer.toggleThread "th-1"
 
                     s2 =
-                        Session.applyEvents
+                        Turn.applyEvents
                             [ AgentResponseEvent 1 { responses = [ { threadId = "th-1", body = "Looks good", proposal = Nothing } ] } ]
                             s1
                 in
@@ -328,16 +333,16 @@ suite =
                         addLineNote sampleSession "Open question"
 
                     ( s2, _ ) =
-                        Session.openChunkNote "c1" s1
+                        Composer.openChunkNote "c1" s1
 
                     s3 =
-                        Session.setComposerDraft "Already agreed" s2
+                        Composer.setComposerDraft "Already agreed" s2
 
                     s4 =
-                        Session.submitComposer s3
+                        Composer.submitComposer s3
 
                     s5 =
-                        Session.toggleResolveThread "th-2" s4
+                        Composer.toggleResolveThread "th-2" s4
 
                     finishPrompt =
                         Prompt.formatFinishPrompt s5
@@ -382,32 +387,32 @@ suite =
                         addLineNote sampleSession "First note"
 
                     ( s2, _ ) =
-                        Session.openChunkNote "c1" s1
+                        Composer.openChunkNote "c1" s1
 
                     s3 =
-                        Session.setComposerDraft "Second note" s2
+                        Composer.setComposerDraft "Second note" s2
 
                     s4 =
-                        Session.submitComposer s3
+                        Composer.submitComposer s3
 
                     s5 =
-                        case Session.prepareTurn s4 of
+                        case Turn.prepareTurn s4 of
                             Just prepared ->
                                 s4
-                                    |> Session.markTurnSending prepared
-                                    |> Session.confirmTurnSent
+                                    |> Turn.markTurnSending prepared
+                                    |> Turn.confirmTurnSent
 
                             Nothing ->
                                 s4
 
                     ( s5Polling, maybeTurnId ) =
-                        Session.beginPoll s5
+                        Turn.beginPoll s5
 
                     turnId =
                         Maybe.withDefault 0 maybeTurnId
 
                     s6 =
-                        Session.handleStatusPoll
+                        Turn.handleStatusPoll
                             turnId
                             (Ok
                                 { agentStatus = AgentIdle
@@ -417,7 +422,7 @@ suite =
                             s5Polling
                 in
                 Expect.all
-                    [ \_ -> Expect.equal 1 (Session.countPendingMessages s6.threads)
+                    [ \_ -> Expect.equal 1 (SessionModel.countPendingMessages s6.threads)
                     , \_ -> Expect.equal Idle s6.turnState
                     , \_ -> Expect.equal True (Maybe.map (String.contains "th-2") s6.error |> Maybe.withDefault False)
                     ]
@@ -429,11 +434,11 @@ suite =
                         addLineNote sampleSession "Survive reload"
 
                     s2 =
-                        case Session.prepareTurn s1 of
+                        case Turn.prepareTurn s1 of
                             Just prepared ->
                                 s1
-                                    |> Session.markTurnSending prepared
-                                    |> Session.confirmTurnSent
+                                    |> Turn.markTurnSending prepared
+                                    |> Turn.confirmTurnSent
 
                             Nothing ->
                                 s1
@@ -456,7 +461,7 @@ suite =
                             (Just (Session.toPersisted s2))
                 in
                 Expect.all
-                    [ \_ -> Expect.equal 1 (Session.countPendingMessages reloaded.threads)
+                    [ \_ -> Expect.equal 1 (SessionModel.countPendingMessages reloaded.threads)
                     , \_ -> Expect.equal Idle reloaded.turnState
                     , \_ -> Expect.notEqual Nothing reloaded.error
                     ]
@@ -465,15 +470,15 @@ suite =
             \_ ->
                 let
                     ( s1, _ ) =
-                        Session.openChunkNote "c1" sampleSession
+                        Composer.openChunkNote "c1" sampleSession
 
                     s2 =
                         s1
-                            |> Session.setComposerDraft "Hidden draft"
-                            |> Session.toggleChunk "c1"
+                            |> Composer.setComposerDraft "Hidden draft"
+                            |> Composer.toggleChunk "c1"
 
                     ( s3, _ ) =
-                        Session.startDrag "c1" NewSide 1 False s2
+                        Composer.startDrag "c1" NewSide 1 False s2
                 in
                 Expect.all
                     [ \_ -> Expect.equal True (Set.member "c1" s2.collapsedChunks)
@@ -485,16 +490,16 @@ suite =
                 let
                     s1 =
                         addLineNote sampleSession "Resolved early"
-                            |> Session.toggleResolveThread "th-1"
+                            |> Composer.toggleResolveThread "th-1"
 
                     s2 =
-                        Session.toggleResolveThread "th-1" s1
+                        Composer.toggleResolveThread "th-1" s1
                 in
                 Expect.all
-                    [ \_ -> Expect.equal 0 (Session.countPendingMessages s1.threads)
-                    , \_ -> Expect.equal Nothing (Session.prepareTurn s1)
-                    , \_ -> Expect.equal 1 (Session.countPendingMessages s2.threads)
-                    , \_ -> Expect.equal (Just [ "th-1" ]) (Session.prepareTurn s2 |> Maybe.map .threadIds)
+                    [ \_ -> Expect.equal 0 (SessionModel.countPendingMessages s1.threads)
+                    , \_ -> Expect.equal Nothing (Turn.prepareTurn s1)
+                    , \_ -> Expect.equal 1 (SessionModel.countPendingMessages s2.threads)
+                    , \_ -> Expect.equal (Just [ "th-1" ]) (Turn.prepareTurn s2 |> Maybe.map .threadIds)
                     ]
                     ()
         , test "applyChunkEdit rejects stale baseRev and edits during an active turn" <|
@@ -504,7 +509,7 @@ suite =
                         addLineNote sampleSession "Busy check"
 
                     staleRes =
-                        Session.applyChunkEdit
+                        SessionModel.applyChunkEdit
                             { chunkId = "c1"
                             , baseRev = 99
                             , nextBase = Just "const a = 1;\nconst b = 2;\n"
@@ -514,15 +519,15 @@ suite =
                             s1
 
                     sBusy =
-                        case Session.prepareTurn s1 of
+                        case Turn.prepareTurn s1 of
                             Just prepared ->
-                                s1 |> Session.markTurnSending prepared |> Session.confirmTurnSent
+                                s1 |> Turn.markTurnSending prepared |> Turn.confirmTurnSent
 
                             Nothing ->
                                 s1
 
                     busyRes =
-                        Session.applyChunkEdit
+                        SessionModel.applyChunkEdit
                             { chunkId = "c1"
                             , baseRev = 0
                             , nextBase = Just "const a = 1;\nconst b = 2;\n"
@@ -552,16 +557,16 @@ suite =
             \_ ->
                 let
                     ( d1, _ ) =
-                        Session.startDrag "c1" NewSide 2 False sampleSession
+                        Composer.startDrag "c1" NewSide 2 False sampleSession
 
                     ( d2, _ ) =
-                        Session.endDrag d1
+                        Composer.endDrag d1
 
                     s1 =
-                        Session.setComposerDraft "Unsaved note on line 2" d2
+                        Composer.setComposerDraft "Unsaved note on line 2" d2
                 in
                 case
-                    Session.applyChunkEdit
+                    SessionModel.applyChunkEdit
                         { chunkId = "c1"
                         , baseRev = 0
                         , nextBase = Just "const a = 1;\nconst b = 2;\n"
@@ -573,13 +578,13 @@ suite =
                     Ok ( s2, chunk2 ) ->
                         let
                             placement =
-                                Session.placementForChunk chunk2 s2
+                                Placement.placementForChunk chunk2 s2
 
                             top =
-                                Session.topItems placement
+                                Placement.topItems placement
 
                             row2 =
-                                Session.rowItems ( NewSide, 2 ) placement
+                                Placement.rowItems ( NewSide, 2 ) placement
                         in
                         Expect.all
                             [ \_ -> Expect.equal (Just "Unsaved note on line 2") (Maybe.map .draft top.composer)
@@ -612,12 +617,12 @@ suite =
                     addNewNote lineNum body sess =
                         let
                             ( a, _ ) =
-                                Session.startDrag "c1" NewSide lineNum False sess
+                                Composer.startDrag "c1" NewSide lineNum False sess
 
                             ( b, _ ) =
-                                Session.endDrag a
+                                Composer.endDrag a
                         in
-                        Session.submitComposer (Session.setComposerDraft body b)
+                        Composer.submitComposer (Composer.setComposerDraft body b)
 
                     s1 =
                         initSess
@@ -661,7 +666,7 @@ suite =
                                         |> List.head
                                 )
                 in
-                case Session.acceptProposal "th-1" "msg-4" s2 of
+                case Proposals.acceptProposal "th-1" "msg-4" s2 of
                     Ok ( s3, chunkAfterFirst ) ->
                         let
                             conflictApp =
@@ -672,7 +677,7 @@ suite =
                                 getProp "th-3" s3
                                     |> Maybe.map (\( th, mid, p ) -> Proposal.evaluate { threadId = th.id, messageId = mid, anchor = th.anchor } chunkAfterFirst p)
                         in
-                        case Session.acceptProposal "th-3" "msg-6" s3 of
+                        case Proposals.acceptProposal "th-3" "msg-6" s3 of
                             Ok ( s4, chunkAfterSecond ) ->
                                 Expect.all
                                     [ \_ -> Expect.equal "a1\na2\nb\nc\nd\ne" chunkAfterFirst.current
@@ -803,7 +808,7 @@ suite =
                         sendAndDeliver [ { threadId = "th-1", body = "Got it", proposal = Nothing } ] s1
                 in
                 case
-                    Session.applyChunkEdit
+                    SessionModel.applyChunkEdit
                         { chunkId = "c1"
                         , baseRev = 0
                         , nextBase = Just "const a = 1;\nconst b = 2;\n"
@@ -816,10 +821,10 @@ suite =
                         let
                             s4 =
                                 s3
-                                    |> Session.updateReplyDraft "th-1" "I tweaked b to 999"
-                                    |> Session.addReply "th-1"
+                                    |> Composer.updateReplyDraft "th-1" "I tweaked b to 999"
+                                    |> Composer.addReply "th-1"
                         in
-                        case Session.prepareTurn s4 of
+                        case Turn.prepareTurn s4 of
                             Just prepared ->
                                 let
                                     prompt =
@@ -861,16 +866,16 @@ suite =
                             s1
 
                     ( s3, opened ) =
-                        Session.startRejectProposal "th-1" "msg-2" s2
+                        Proposals.startRejectProposal "th-1" "msg-2" s2
 
                     s4 =
                         s3
-                            |> Session.setRejectReason "Keep b = 3 for backwards compatibility"
-                            |> Session.submitRejectProposal
-                            |> Session.dismissProposal "th-1" "msg-3"
-                            |> Session.requestProposalFix "th-1" "msg-4"
+                            |> Proposals.setRejectReason "Keep b = 3 for backwards compatibility"
+                            |> Proposals.submitRejectProposal
+                            |> Proposals.dismissProposal "th-1" "msg-3"
+                            |> Proposals.requestProposalFix "th-1" "msg-4"
                 in
-                case Session.prepareTurn s4 of
+                case Turn.prepareTurn s4 of
                     Just prepared ->
                         let
                             prompt =
@@ -905,24 +910,24 @@ suite =
                             ]
                             s1
                 in
-                case Session.acceptProposal "th-1" "msg-2" s2 of
+                case Proposals.acceptProposal "th-1" "msg-2" s2 of
                     Ok ( s3, _ ) ->
                         let
                             persisted =
                                 Session.toPersisted s3
 
                             roundTrip =
-                                Codec.encodePersistedState persisted |> Codec.decodePersistedState
+                                StorageCodec.encodePersistedState persisted |> StorageCodec.decodePersistedState
 
                             unversioned =
                                 """{ "threads": [], "nextThreadNum": 1 }"""
                                     |> Decode.decodeString Decode.value
-                                    |> Result.andThen Codec.decodePersistedState
+                                    |> Result.andThen StorageCodec.decodePersistedState
 
                             corruptV2 =
                                 """{ "version": 2, "chunkEdits": "bad" }"""
                                     |> Decode.decodeString Decode.value
-                                    |> Result.andThen Codec.decodePersistedState
+                                    |> Result.andThen StorageCodec.decodePersistedState
                         in
                         Expect.all
                             [ \_ -> Expect.equal (Ok (Just persisted)) roundTrip

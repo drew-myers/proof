@@ -1,69 +1,46 @@
 module View exposing
-    ( Msg(..)
+    ( TopbarConfig
     , viewBanners
     , viewChunk
     , viewColophon
-    , viewThemeToggle
+    , viewTopbar
     )
 
-import Anchor exposing (Anchor(..), AnchorPosition(..))
 import Array exposing (Array)
 import Chunk exposing (Chunk, ChunkHighlights, SyntaxToken)
 import Dict
-import Diff exposing (DiffLine(..), Side(..))
-import Html exposing (Html, a, button, code, col, colgroup, div, h1, pre, section, span, table, td, text, textarea, tr)
-import Html.Attributes exposing (attribute, class, classList, colspan, disabled, href, id, placeholder, rel, rows, tabindex, target, title, type_, value)
-import Html.Events exposing (custom, onClick, onInput, onMouseEnter, preventDefaultOn)
+import Diff exposing (DiffLine(..))
+import Html exposing (Html, button, code, col, colgroup, div, h1, header, pre, section, span, table, td, text, tr)
+import Html.Attributes exposing (attribute, class, classList, colspan, disabled, tabindex, title, type_)
+import Html.Events exposing (onClick, onMouseEnter)
 import Html.Keyed as Keyed
 import Html.Lazy as Lazy
-import Json.Decode as Decode
-import Markdown.Parser
-import Markdown.Renderer
-import Proposal
-    exposing
-        ( Proposal
-        , ProposalApplicability(..)
-        , ProposalChange(..)
-        , ProposalDecision(..)
-        , ReplaceBaseline(..)
-        )
-import Session
-    exposing
-        ( ActiveComposer
-        , ChunkPlacement
-        , Interaction(..)
-        , Message(..)
-        , SessionModel
-        , Thread
-        , TurnState(..)
-        )
+import Session.Model exposing (SessionModel, TurnState(..), countPendingMessages)
+import Session.Placement as Placement exposing (ChunkPlacement)
 import Set
 import Svg
 import Svg.Attributes as SvgAttr
+import View.Events exposing (onMouseDownLine)
+import View.Msg exposing (Msg(..))
+import View.Thread exposing (viewComposer, viewThread)
 
 
-type Msg
-    = DragStart String Side Int Bool
-    | DragEnter String Side Int
-    | ToggleChunk String
-    | OpenChunkComment String
-    | UpdateComposerDraft String
-    | SubmitComposer
-    | SubmitComposerAndSend
-    | CancelComposer
-    | ToggleThread String
-    | ToggleResolveThread String
-    | UpdateReplyDraft String String
-    | SubmitReply String
-    | SubmitReplyAndSend String
-    | AcceptProposal String String
-    | StartRejectProposal String String
-    | UpdateRejectReason String
-    | SubmitRejectProposal
-    | SubmitRejectProposalAndSend
-    | CancelRejectProposal
-    | DismissProposal String String
-    | RequestProposalFix String String
+type alias TopbarConfig msg =
+    { title : String
+    , isDark : Bool
+    , pendingCount : Int
+    , turnBusy : Bool
+    , isClosing : Bool
+    , confirmingDiscard : Bool
+    , submittingFinish : Bool
+    , submittingDiscard : Bool
+    , onToggleTheme : msg
+    , onClickDiscard : msg
+    , onCancelDiscard : msg
+    , onConfirmDiscard : msg
+    , onClickFinish : msg
+    , onTriggerAgentTurn : msg
+    }
 
 
 emptyTokenArray : Array (List SyntaxToken)
@@ -78,6 +55,105 @@ inertAttr isInert =
 
     else
         []
+
+
+viewTopbar : TopbarConfig msg -> Html msg
+viewTopbar cfg =
+    let
+        isBusy =
+            cfg.turnBusy || cfg.isClosing
+
+        buttonLabel =
+            if cfg.turnBusy || cfg.pendingCount == 0 then
+                "Agent Turn"
+
+            else
+                "Agent Turn (" ++ String.fromInt cfg.pendingCount ++ ")"
+
+        discardControl =
+            if cfg.confirmingDiscard then
+                div [ class "discard-confirm" ]
+                    [ button
+                        [ type_ "button"
+                        , class "btn btn-subtle"
+                        , onClick cfg.onCancelDiscard
+                        ]
+                        [ text "Cancel" ]
+                    , button
+                        [ type_ "button"
+                        , class "btn btn-danger"
+                        , onClick cfg.onConfirmDiscard
+                        ]
+                        [ text "Confirm Discard" ]
+                    ]
+
+            else
+                button
+                    [ type_ "button"
+                    , class "btn btn-subtle btn-discard"
+                    , disabled isBusy
+                    , onClick cfg.onClickDiscard
+                    ]
+                    [ text
+                        (if cfg.submittingDiscard then
+                            "Discarding..."
+
+                         else
+                            "Discard"
+                        )
+                    ]
+    in
+    header [ class "topbar" ]
+        [ div [ class "topbar-inner" ]
+            [ div [ class "topbar-left" ]
+                [ div [ class "masthead-kicker" ]
+                    [ span [ class "brand" ] [ text "proof" ]
+                    , span [ class "masthead-sep" ] [ text "/" ]
+                    , span [ class "masthead-sub" ] [ text "review" ]
+                    ]
+                , h1 [ class "session-title" ] [ text cfg.title ]
+                ]
+            , div [ class "topbar-right" ]
+                [ viewThemeToggle cfg.isDark cfg.onToggleTheme
+                , discardControl
+                , button
+                    [ type_ "button"
+                    , class "btn btn-finish"
+                    , disabled isBusy
+                    , title "Finalize review and send back to pi"
+                    , onClick cfg.onClickFinish
+                    ]
+                    [ text
+                        (if cfg.submittingFinish then
+                            "Finishing..."
+
+                         else
+                            "Finish"
+                        )
+                    ]
+                , button
+                    [ type_ "button"
+                    , class "btn btn-primary"
+                    , classList
+                        [ ( "btn-busy", cfg.turnBusy )
+                        , ( "btn-ready", not isBusy && cfg.pendingCount > 0 )
+                        ]
+                    , disabled (isBusy || cfg.pendingCount == 0)
+                    , title "Send to agent (Cmd/Ctrl+Shift+Enter)"
+                    , onClick cfg.onTriggerAgentTurn
+                    ]
+                    (if cfg.turnBusy then
+                        [ span [] [ text buttonLabel ]
+                        , span [ class "shuttle-track" ]
+                            [ span [ class "shuttle-block" ] [] ]
+                        ]
+
+                     else
+                        [ text buttonLabel ]
+                    )
+                ]
+            ]
+        ]
 
 
 viewColophon : { title : String, discarded : Bool } -> Html msg
@@ -202,16 +278,16 @@ viewChunk session index chunk =
             String.fromInt (index + 1)
 
         placement =
-            Session.placementForChunk chunk session
+            Placement.placementForChunk chunk session
 
         top =
-            Session.topItems placement
+            Placement.topItems placement
 
         allChunkThreads =
             List.filter (\t -> t.chunkId == chunk.id) session.threads
 
         queuedCount =
-            Session.countPendingMessages allChunkThreads
+            countPendingMessages allChunkThreads
 
         chunkMeta =
             let
@@ -398,7 +474,7 @@ viewDiffRow session chunk isDiff placement maybeHighlights line =
             Chunk.sideKey side ++ "-" ++ String.fromInt lineNum
 
         selected =
-            Session.isRowSelected session.interaction chunk.id ( side, lineNum )
+            Placement.isRowSelected session.interaction chunk.id ( side, lineNum )
 
         rowInfo =
             case line of
@@ -470,7 +546,7 @@ viewDiffRow session chunk isDiff placement maybeHighlights line =
             )
 
         items =
-            Session.rowItems ( side, lineNum ) placement
+            Placement.rowItems ( side, lineNum ) placement
 
         inlineWidgets =
             List.map (viewThread session chunk) items.threads
@@ -538,666 +614,3 @@ viewCodeCell tokenArray idx fallbackText =
                     [ text fallbackText ]
     in
     pre [ class "code-pre" ] [ code [] content ]
-
-
-viewComposer : Bool -> ActiveComposer -> Html Msg
-viewComposer hasSiblings comp =
-    let
-        card =
-            div [ class "thread-card composer-card" ]
-                [ div [ class "thread-header" ]
-                    [ div [ class "thread-header-left" ]
-                        [ span [ class "pilcrow" ] [ text "¶" ]
-                        , span [ class "thread-anchor-badge" ] [ text ("New note on " ++ Anchor.formatLabel comp.anchor) ]
-                        ]
-                    , if comp.draftGuardNotice then
-                        span [ class "pending-badge" ] [ text "finish or cancel this note first" ]
-
-                      else
-                        text ""
-                    ]
-                , textarea
-                    [ id "composer-input"
-                    , class "comment-input"
-                    , rows 3
-                    , placeholder "Write a note... (Cmd/Ctrl+Enter to add, Esc to cancel)"
-                    , value comp.draft
-                    , onInput UpdateComposerDraft
-                    , onComposerKey SubmitComposer SubmitComposerAndSend CancelComposer
-                    ]
-                    []
-                , div [ class "composer-actions" ]
-                    [ button [ type_ "button", class "btn btn-subtle", onClick CancelComposer ] [ text "Cancel" ]
-                    , button
-                        [ type_ "button"
-                        , class "btn btn-secondary"
-                        , disabled (comp.closing || String.isEmpty (String.trim comp.draft))
-                        , onClick SubmitComposer
-                        ]
-                        [ text "Add Note" ]
-                    ]
-                ]
-    in
-    if hasSiblings then
-        div
-            [ class "composer-subdrawer"
-            , classList [ ( "thread-drawer-closing", comp.closing ) ]
-            ]
-            [ div [ class "thread-drawer-inner" ] [ card ] ]
-
-    else
-        card
-
-
-viewThread : SessionModel -> Chunk -> Thread -> Html Msg
-viewThread session chunk thread =
-    let
-        isCollapsed =
-            Set.member thread.id session.collapsedThreads
-
-        replyDraft =
-            Dict.get thread.id session.replyDrafts |> Maybe.withDefault ""
-
-        hasPending =
-            not thread.resolved && Session.hasUnsentUserMessage thread
-
-        anchorEdited =
-            Anchor.isEdited chunk thread.anchor
-
-        msgCount =
-            List.length thread.messages
-
-        msgCountText =
-            String.fromInt msgCount
-                ++ (if msgCount == 1 then
-                        " note"
-
-                    else
-                        " notes"
-                   )
-
-        resolveLabel =
-            if thread.resolved then
-                "Reopen"
-
-            else
-                "Resolve"
-
-        detachedQuote =
-            case thread.anchor of
-                LineAnchor info ->
-                    case info.position of
-                        Detached det ->
-                            if List.isEmpty info.origin.quotedLines then
-                                text ""
-
-                            else
-                                div [ class "detached-quote" ]
-                                    [ div [ class "detached-quote-label" ]
-                                        [ text
-                                            ("Original lines (rev "
-                                                ++ String.fromInt info.origin.rev
-                                                ++ " · detached at rev "
-                                                ++ String.fromInt det.atRev
-                                                ++ ")"
-                                            )
-                                        ]
-                                    , pre [ class "detached-quote-code" ]
-                                        [ code [] [ text (String.join "\n" info.origin.quotedLines) ] ]
-                                    ]
-
-                        Attached _ ->
-                            text ""
-
-                ChunkAnchor ->
-                    text ""
-    in
-    div
-        [ class "thread-card"
-        , classList
-            [ ( "thread-collapsed", isCollapsed )
-            , ( "thread-resolved", thread.resolved )
-            ]
-        ]
-        [ div [ class "thread-header" ]
-            [ button
-                [ type_ "button"
-                , class "thread-toggle"
-                , onClick (ToggleThread thread.id)
-                , title
-                    (if isCollapsed then
-                        "Expand thread"
-
-                     else
-                        "Collapse thread"
-                    )
-                ]
-                [ span [ class "thread-chevron" ] []
-                , span [ class "pilcrow" ] [ text "¶" ]
-                , span [ class "thread-id" ] [ text thread.id ]
-                , span [ class "thread-dot" ] [ text "·" ]
-                , span [ class "thread-anchor-badge" ] [ text (Anchor.formatLabel thread.anchor) ]
-                , if anchorEdited then
-                    span
-                        [ class "anchor-edited-badge"
-                        , title "Anchored lines changed after this thread opened"
-                        ]
-                        [ text "edited" ]
-
-                  else
-                    text ""
-                , if thread.resolved then
-                    span [ class "resolved-badge" ] [ text "resolved" ]
-
-                  else
-                    text ""
-                ]
-            , div [ class "thread-header-right" ]
-                [ span [ class "thread-meta" ]
-                    ([ span [] [ text msgCountText ] ]
-                        ++ (if hasPending then
-                                [ span [ class "thread-dot" ] [ text "·" ]
-                                , span [ class "pending-badge" ] [ text "queued" ]
-                                ]
-
-                            else
-                                []
-                           )
-                    )
-                , button
-                    [ type_ "button"
-                    , class "btn btn-subtle thread-resolve-btn"
-                    , onClick (ToggleResolveThread thread.id)
-                    ]
-                    [ text resolveLabel ]
-                ]
-            ]
-        , div ([ class "thread-body-drawer" ] ++ inertAttr isCollapsed)
-            [ div [ class "thread-body-drawer-inner" ]
-                [ div [ class "thread-body-content" ]
-                    [ detachedQuote
-                    , Keyed.node "div"
-                        [ class "thread-messages" ]
-                        (List.map (\m -> ( Session.messageId m, viewMessage session chunk thread m )) thread.messages)
-                    , div [ class "reply-box" ]
-                        [ textarea
-                            [ class "comment-input"
-                            , rows 2
-                            , placeholder "Reply... (Cmd/Ctrl+Enter to add)"
-                            , value replyDraft
-                            , onInput (UpdateReplyDraft thread.id)
-                            , onReplyKey (SubmitReply thread.id) (SubmitReplyAndSend thread.id)
-                            ]
-                            []
-                        , div [ class "composer-actions" ]
-                            [ button
-                                [ type_ "button"
-                                , class "btn btn-secondary"
-                                , disabled (String.isEmpty (String.trim replyDraft))
-                                , onClick (SubmitReply thread.id)
-                                ]
-                                [ text "Reply" ]
-                            ]
-                        ]
-                    ]
-                ]
-            ]
-        ]
-
-
-viewMessage : SessionModel -> Chunk -> Thread -> Message -> Html Msg
-viewMessage session chunk thread message =
-    let
-        msgInfo =
-            case message of
-                UserMessage rec ->
-                    { id = rec.id
-                    , authorClass = "author-user"
-                    , authorLabel = "You"
-                    , body = rec.body
-                    , showQueued = not rec.sent
-                    , proposal = Nothing
-                    }
-
-                AgentMessage rec ->
-                    { id = rec.id
-                    , authorClass = "author-agent"
-                    , authorLabel = "Agent"
-                    , body = rec.body
-                    , showQueued = False
-                    , proposal = rec.proposal
-                    }
-    in
-    div [ class "message-entry" ]
-        [ div [ class "message-entry-inner" ]
-            [ div [ class ("thread-message " ++ msgInfo.authorClass) ]
-                [ div [ class "message-meta" ]
-                    [ span [ class "message-author" ] [ text msgInfo.authorLabel ]
-                    , if msgInfo.showQueued then
-                        span [ class "unsent-dot" ] [ text "queued for agent turn" ]
-
-                      else
-                        text ""
-                    ]
-                , Lazy.lazy viewMarkdownBody msgInfo.body
-                , case msgInfo.proposal of
-                    Just prop ->
-                        viewProposal session chunk thread msgInfo.id prop
-
-                    Nothing ->
-                        text ""
-                ]
-            ]
-        ]
-
-
-viewProposal : SessionModel -> Chunk -> Thread -> String -> Proposal -> Html Msg
-viewProposal session chunk thread msgId proposal =
-    let
-        isBusy =
-            session.turnState /= Idle
-
-        applicability =
-            Proposal.evaluate { threadId = thread.id, messageId = msgId, anchor = thread.anchor } chunk proposal
-
-        headerLabel =
-            case ( proposal.change, proposal.decision, applicability ) of
-                ( PatchChange _, ProposalPending, ProposalApplicable info ) ->
-                    case info.lineRange of
-                        Just ( startLine, endLine ) ->
-                            if startLine == endLine then
-                                "Proposed edit · L" ++ String.fromInt startLine
-
-                            else
-                                "Proposed edit · L"
-                                    ++ String.fromInt startLine
-                                    ++ "–L"
-                                    ++ String.fromInt endLine
-
-                        Nothing ->
-                            "Proposed edit"
-
-                ( PatchChange _, _, _ ) ->
-                    "Proposed edit"
-
-                ( ReplaceChunkChange rep, _, _ ) ->
-                    case rep.baseline of
-                        SetBaseline Nothing ->
-                            "Proposed chunk rewrite · new"
-
-                        _ ->
-                            "Proposed chunk rewrite · diff"
-
-        statusBadge =
-            case proposal.decision of
-                ProposalAccepted info ->
-                    span [ class "proposal-status proposal-status-accepted" ]
-                        [ text ("accepted · rev " ++ String.fromInt info.appliedAtRev) ]
-
-                ProposalRejected ->
-                    span [ class "proposal-status proposal-status-rejected" ]
-                        [ text "rejected" ]
-
-                ProposalDismissed ->
-                    span [ class "proposal-status proposal-status-rejected" ]
-                        [ text "dismissed" ]
-
-                ProposalFixRequested ->
-                    span [ class "proposal-status proposal-status-rejected" ]
-                        [ text "fix requested" ]
-
-                ProposalPending ->
-                    case applicability of
-                        ProposalOutdated ->
-                            span [ class "proposal-status proposal-status-outdated" ]
-                                [ text "outdated" ]
-
-                        ProposalAmbiguous count ->
-                            span [ class "proposal-status proposal-status-outdated" ]
-                                [ text ("matched " ++ String.fromInt count ++ " places") ]
-
-                        ProposalApplicable _ ->
-                            text ""
-
-        baselineNotice =
-            case ( proposal.decision, applicability ) of
-                ( ProposalPending, ProposalApplicable info ) ->
-                    case info.baselineNote of
-                        Just noteText ->
-                            div [ class "proposal-baseline-note" ] [ text noteText ]
-
-                        Nothing ->
-                            text ""
-
-                _ ->
-                    text ""
-
-        previewBody =
-            case proposal.change of
-                PatchChange patch ->
-                    Lazy.lazy2 viewProposalDiff patch.oldText patch.newText
-
-                ReplaceChunkChange rep ->
-                    case ( proposal.decision, applicability ) of
-                        ( ProposalPending, ProposalApplicable _ ) ->
-                            if chunk.current == rep.current then
-                                div [ class "proposal-note" ] [ text "Updates chunk diff baseline without changing current text." ]
-
-                            else
-                                Lazy.lazy2 viewProposalDiff chunk.current rep.current
-
-                        _ ->
-                            let
-                                lineCount =
-                                    Diff.splitLines rep.current |> Array.length
-
-                                countLabel =
-                                    String.fromInt lineCount
-                                        ++ (if lineCount == 1 then
-                                                " line"
-
-                                            else
-                                                " lines"
-                                           )
-                            in
-                            div [ class "proposal-summary" ]
-                                [ text ("Full chunk rewrite (" ++ countLabel ++ ")") ]
-
-        activeReject =
-            case session.interaction of
-                RejectingProposal rej ->
-                    if rej.threadId == thread.id && rej.messageId == msgId then
-                        Just rej
-
-                    else
-                        Nothing
-
-                _ ->
-                    Nothing
-
-        footer =
-            case proposal.decision of
-                ProposalPending ->
-                    case activeReject of
-                        Just rej ->
-                            div [ class "proposal-reject-box" ]
-                                [ if rej.draftGuardNotice then
-                                    div [ class "proposal-guard-notice" ]
-                                        [ span [ class "pending-badge" ] [ text "finish or cancel this rejection note first" ] ]
-
-                                  else
-                                    text ""
-                                , textarea
-                                    [ id "reject-reason-input"
-                                    , class "comment-input proposal-reject-input"
-                                    , rows 2
-                                    , placeholder "Why reject this edit? (Cmd/Ctrl+Enter to reject, Esc to cancel)"
-                                    , value rej.reason
-                                    , onInput UpdateRejectReason
-                                    , onComposerKey SubmitRejectProposal SubmitRejectProposalAndSend CancelRejectProposal
-                                    ]
-                                    []
-                                , div [ class "proposal-actions" ]
-                                    [ button
-                                        [ type_ "button"
-                                        , class "btn btn-subtle"
-                                        , onClick CancelRejectProposal
-                                        ]
-                                        [ text "Cancel" ]
-                                    , button
-                                        [ type_ "button"
-                                        , class "btn btn-danger"
-                                        , disabled (isBusy || String.isEmpty (String.trim rej.reason))
-                                        , onClick SubmitRejectProposal
-                                        ]
-                                        [ text "Reject" ]
-                                    ]
-                                ]
-
-                        Nothing ->
-                            case applicability of
-                                ProposalApplicable _ ->
-                                    div [ class "proposal-actions" ]
-                                        [ button
-                                            [ type_ "button"
-                                            , class "btn btn-subtle"
-                                            , disabled isBusy
-                                            , onClick (StartRejectProposal thread.id msgId)
-                                            ]
-                                            [ text "Reject" ]
-                                        , button
-                                            [ type_ "button"
-                                            , class "btn btn-accept"
-                                            , disabled isBusy
-                                            , onClick (AcceptProposal thread.id msgId)
-                                            ]
-                                            [ text "Accept" ]
-                                        ]
-
-                                ProposalOutdated ->
-                                    div [ class "proposal-mismatch-footer" ]
-                                        [ span [ class "proposal-mismatch-note" ]
-                                            [ text "No longer matches the current chunk text." ]
-                                        , div [ class "proposal-actions" ]
-                                            [ button
-                                                [ type_ "button"
-                                                , class "btn btn-subtle"
-                                                , disabled isBusy
-                                                , onClick (DismissProposal thread.id msgId)
-                                                ]
-                                                [ text "Dismiss" ]
-                                            , button
-                                                [ type_ "button"
-                                                , class "btn btn-secondary"
-                                                , disabled isBusy
-                                                , onClick (RequestProposalFix thread.id msgId)
-                                                ]
-                                                [ text "Request fix" ]
-                                            ]
-                                        ]
-
-                                ProposalAmbiguous count ->
-                                    div [ class "proposal-mismatch-footer" ]
-                                        [ span [ class "proposal-mismatch-note" ]
-                                            [ text ("Target text matches " ++ String.fromInt count ++ " places in this chunk.") ]
-                                        , div [ class "proposal-actions" ]
-                                            [ button
-                                                [ type_ "button"
-                                                , class "btn btn-subtle"
-                                                , disabled isBusy
-                                                , onClick (DismissProposal thread.id msgId)
-                                                ]
-                                                [ text "Dismiss" ]
-                                            , button
-                                                [ type_ "button"
-                                                , class "btn btn-secondary"
-                                                , disabled isBusy
-                                                , onClick (RequestProposalFix thread.id msgId)
-                                                ]
-                                                [ text "Request fix" ]
-                                            ]
-                                        ]
-
-                _ ->
-                    text ""
-
-        isDecided =
-            proposal.decision /= ProposalPending
-    in
-    div
-        [ class "proposal-card"
-        , classList
-            [ ( "proposal-card-decided", isDecided )
-            , ( "proposal-card-accepted"
-              , case proposal.decision of
-                    ProposalAccepted _ ->
-                        True
-
-                    _ ->
-                        False
-              )
-            , ( "proposal-card-rejected"
-              , proposal.decision
-                    == ProposalRejected
-                    || proposal.decision
-                    == ProposalDismissed
-                    || proposal.decision
-                    == ProposalFixRequested
-              )
-            ]
-        ]
-        [ div [ class "proposal-header" ]
-            [ span [ class "proposal-title" ] [ text headerLabel ]
-            , statusBadge
-            ]
-        , baselineNotice
-        , previewBody
-        , footer
-        ]
-
-
-viewProposalDiff : String -> String -> Html msg
-viewProposalDiff oldText newText =
-    div [ class "proposal-diff-scroll" ]
-        [ table [ class "proposal-diff-table" ]
-            [ Html.tbody []
-                (List.map viewProposalDiffRow (Diff.diffLines oldText newText))
-            ]
-        ]
-
-
-viewProposalDiffRow : DiffLine -> Html msg
-viewProposalDiffRow line =
-    let
-        ( rowClass, marker, txt ) =
-            case line of
-                Context _ _ t ->
-                    ( "diff-row diff-context", " ", t )
-
-                Removed _ t ->
-                    ( "diff-row diff-removed", "-", t )
-
-                Added _ t ->
-                    ( "diff-row diff-added", "+", t )
-    in
-    tr [ class rowClass ]
-        [ td [ class "proposal-diff-marker" ] [ text marker ]
-        , td [ class "proposal-diff-code" ]
-            [ pre [ class "code-pre" ] [ code [] [ text txt ] ] ]
-        ]
-
-
-viewMarkdownBody : String -> Html msg
-viewMarkdownBody body =
-    let
-        defaultRenderer =
-            Markdown.Renderer.defaultHtmlRenderer
-
-        renderer =
-            { defaultRenderer
-                | link =
-                    \linkInfo children ->
-                        let
-                            titleAttr =
-                                case linkInfo.title of
-                                    Just t ->
-                                        [ title t ]
-
-                                    Nothing ->
-                                        []
-                        in
-                        a ([ href linkInfo.destination, target "_blank", rel "noopener noreferrer" ] ++ titleAttr) children
-            }
-
-        rendered =
-            case
-                body
-                    |> Markdown.Parser.parse
-                    |> Result.mapError (\_ -> "parse error")
-                    |> Result.andThen (Markdown.Renderer.render renderer)
-            of
-                Ok nodes ->
-                    nodes
-
-                Err _ ->
-                    [ text body ]
-    in
-    div [ class "message-body markdown-body" ] rendered
-
-
-
--- DOM EVENT HELPERS
-
-
-onMouseDownLine : (Bool -> msg) -> Html.Attribute msg
-onMouseDownLine toMsg =
-    preventDefaultOn "mousedown"
-        (Decode.map2
-            (\btn shiftKey ->
-                if btn == 0 then
-                    Decode.succeed ( toMsg shiftKey, True )
-
-                else
-                    Decode.fail "non-primary button"
-            )
-            (Decode.field "button" Decode.int)
-            (Decode.field "shiftKey" Decode.bool)
-            |> Decode.andThen identity
-        )
-
-
-onComposerKey : msg -> msg -> msg -> Html.Attribute msg
-onComposerKey submitMsg sendMsg cancelMsg =
-    custom "keydown"
-        (Decode.map6
-            (\key meta ctrl shift repeat composing ->
-                if repeat || composing then
-                    Decode.fail "ignore repeat or ime"
-
-                else if key == "Enter" && shift && (meta || ctrl) then
-                    Decode.succeed { message = sendMsg, stopPropagation = True, preventDefault = True }
-
-                else if key == "Enter" && not shift && (meta || ctrl) then
-                    Decode.succeed { message = submitMsg, stopPropagation = False, preventDefault = True }
-
-                else if key == "Escape" then
-                    Decode.succeed { message = cancelMsg, stopPropagation = False, preventDefault = True }
-
-                else
-                    Decode.fail "unhandled key"
-            )
-            (Decode.field "key" Decode.string)
-            (Decode.field "metaKey" Decode.bool)
-            (Decode.field "ctrlKey" Decode.bool)
-            (Decode.field "shiftKey" Decode.bool)
-            (Decode.field "repeat" Decode.bool)
-            (Decode.maybe (Decode.field "isComposing" Decode.bool) |> Decode.map (Maybe.withDefault False))
-            |> Decode.andThen identity
-        )
-
-
-onReplyKey : msg -> msg -> Html.Attribute msg
-onReplyKey submitMsg sendMsg =
-    custom "keydown"
-        (Decode.map6
-            (\key meta ctrl shift repeat composing ->
-                if repeat || composing then
-                    Decode.fail "ignore repeat or ime"
-
-                else if key == "Enter" && shift && (meta || ctrl) then
-                    Decode.succeed { message = sendMsg, stopPropagation = True, preventDefault = True }
-
-                else if key == "Enter" && not shift && (meta || ctrl) then
-                    Decode.succeed { message = submitMsg, stopPropagation = False, preventDefault = True }
-
-                else
-                    Decode.fail "not submit shortcut"
-            )
-            (Decode.field "key" Decode.string)
-            (Decode.field "metaKey" Decode.bool)
-            (Decode.field "ctrlKey" Decode.bool)
-            (Decode.field "shiftKey" Decode.bool)
-            (Decode.field "repeat" Decode.bool)
-            (Decode.maybe (Decode.field "isComposing" Decode.bool) |> Decode.map (Maybe.withDefault False))
-            |> Decode.andThen identity
-        )

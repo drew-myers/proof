@@ -1,0 +1,429 @@
+/* Inline callout annotations (top/bottom hairlines, zero outer boxes) */
+
+.inline-widget-row .inline-widget-cell {
+  padding: 0;
+  background: var(--tint);
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+}
+
+.inline-drawer-body {
+  padding: 10px 24px 12px calc(var(--col-num) * 2 + var(--col-marker) + var(--col-code-pad));
+}
+
+.diff-table-new .inline-drawer-body {
+  padding-left: calc(var(--col-num) + var(--col-marker) + var(--col-code-pad));
+}
+
+.thread-card {
+  max-width: 64ch;
+  font-family: var(--serif);
+}
+
+.thread-card + .thread-card {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--rule);
+}
+
+.composer-card {
+  padding-bottom: 2px;
+}
+
+.thread-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 36px;
+  border-bottom: 1px dotted var(--rule-mid);
+  font-family: var(--sans);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  transition: border-color var(--motion-drawer) var(--ease-drawer);
+}
+
+.thread-collapsed .thread-header {
+  border-bottom-color: transparent;
+}
+
+.composer-card .thread-header {
+  margin-bottom: 10px;
+}
+
+.thread-header-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.thread-toggle {
+  appearance: none;
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+  height: 100%;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+}
+
+.thread-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--muted);
+  transition: color 120ms ease;
+}
+
+.thread-chevron::before {
+  content: "";
+  width: 5.5px;
+  height: 5.5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-1.5px) rotate(45deg);
+  transition: transform var(--motion-chevron) var(--ease-drawer);
+}
+
+.thread-collapsed .thread-chevron::before {
+  transform: translateX(-1px) rotate(-45deg);
+}
+
+.thread-toggle:hover .thread-chevron,
+.thread-toggle:hover .thread-anchor-badge {
+  color: var(--accent);
+}
+
+.thread-header-right {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.thread-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-family: var(--sans);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: none;
+  color: var(--muted);
+}
+
+.thread-resolve-btn {
+  margin-left: 12px;
+  padding: 4px 0 4px 12px;
+  border-left: 1px dotted var(--rule-mid);
+  font-size: 10.5px;
+}
+
+.thread-resolve-btn:hover:not(:disabled) {
+  border-left-color: var(--rule-mid);
+}
+
+.pilcrow {
+  color: var(--accent);
+  font-family: var(--serif);
+  font-size: 13px;
+  text-transform: none;
+  transition: color 120ms ease;
+}
+
+.thread-resolved .pilcrow,
+.thread-resolved .thread-anchor-badge {
+  color: var(--muted);
+}
+
+.thread-id {
+  color: var(--muted);
+  font-family: var(--mono);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.thread-dot {
+  color: var(--muted-light);
+}
+
+.thread-anchor-badge {
+  color: var(--ink);
+  font-weight: 600;
+  transition: color 120ms ease;
+}
+
+.resolved-badge {
+  font-family: var(--sans);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--add-ink);
+  margin-left: 4px;
+}
+
+.pending-badge {
+  font-family: var(--sans);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--accent);
+}
+
+.thread-body-drawer {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows var(--motion-drawer) var(--ease-drawer),
+    opacity 220ms var(--ease-drawer);
+}
+
+.thread-collapsed .thread-body-drawer {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.thread-body-drawer-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.thread-body-content {
+  padding-top: 10px;
+}
+
+.thread-messages {
+  display: flex;
+  flex-direction: column;
+}
+
+.message-entry {
+  display: grid;
+  grid-template-rows: 1fr;
+  animation: drawer-open var(--motion-drawer) var(--ease-drawer) both;
+}
+
+.message-entry-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.thread-message {
+  padding: 13px 0 14px;
+  border-bottom: 1px solid var(--rule);
+  animation: message-settle var(--motion-settle) var(--ease-settle) both;
+}
+
+.message-entry:first-child .thread-message {
+  padding-top: 0;
+}
+
+.message-entry:last-child .thread-message {
+  border-bottom: none;
+  padding-bottom: 6px;
+}
+
+.message-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+.message-author {
+  font-family: var(--sans);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.11em;
+  color: var(--ink-soft);
+}
+
+.author-agent .message-author {
+  color: var(--accent);
+}
+
+.unsent-dot {
+  font-family: var(--serif);
+  font-style: italic;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.message-body {
+  font-family: var(--serif);
+  font-size: 16px;
+  line-height: 1.56;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.markdown-body > :first-child {
+  margin-top: 0;
+}
+
+.markdown-body > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown-body p {
+  margin: 0 0 10px;
+}
+
+.markdown-body strong {
+  font-weight: 600;
+}
+
+.markdown-body code {
+  font-family: var(--mono);
+  font-size: 0.84em;
+  color: var(--ink);
+  background: var(--tint-code);
+  padding: 1px 4px;
+}
+
+.markdown-body pre {
+  margin: 12px 0;
+  padding: 10px 14px;
+  background: var(--page);
+  border-left: 1px dotted var(--rule-mid);
+  overflow-x: auto;
+}
+
+.markdown-body pre code {
+  background: transparent;
+  padding: 0;
+  font-size: 12.5px;
+  line-height: 1.58;
+}
+
+.markdown-body ul,
+.markdown-body ol {
+  margin: 6px 0 10px;
+  padding-left: 22px;
+}
+
+.markdown-body li + li {
+  margin-top: 4px;
+}
+
+.markdown-body blockquote {
+  margin: 10px 0;
+  padding: 2px 14px;
+  border-left: 1px solid var(--rule-mid);
+  color: var(--ink-soft);
+  font-style: italic;
+}
+
+.markdown-body a {
+  color: var(--accent);
+  text-decoration: none;
+  border-bottom: 1px dotted var(--accent);
+}
+
+.markdown-body a:hover {
+  border-bottom-style: solid;
+}
+
+/* Composers & replies */
+
+.reply-box {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dotted var(--rule-mid);
+}
+
+.comment-input {
+  width: 100%;
+  resize: vertical;
+  background: var(--page);
+  color: var(--ink);
+  border: 1px solid var(--rule);
+  border-radius: 0;
+  padding: 10px 12px;
+  font-family: var(--serif);
+  font-size: 15.5px;
+  line-height: 1.5;
+}
+
+.comment-input::placeholder {
+  color: var(--muted-light);
+  font-style: italic;
+}
+
+.comment-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.composer-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* Chunk revision & anchor drift indicators */
+
+.chunk-rev-badge {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--accent);
+}
+
+.anchor-edited-badge {
+  font-family: var(--sans);
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.11em;
+  color: var(--muted);
+  border-left: 1px dotted var(--rule-mid);
+  padding-left: 7px;
+  margin-left: 2px;
+}
+
+.detached-quote {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  background: var(--page);
+  border-left: 1px dotted var(--del-border);
+}
+
+.detached-quote-label {
+  font-family: var(--sans);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--del-ink);
+  margin-bottom: 4px;
+}
+
+.detached-quote-code {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-soft);
+  white-space: pre;
+  overflow-x: auto;
+}
+

@@ -1,13 +1,15 @@
 module View exposing
-    ( Handlers
+    ( Msg(..)
     , viewBanners
     , viewChunk
     , viewColophon
     , viewThemeToggle
     )
 
+import Anchor exposing (Anchor(..), AnchorPosition(..))
 import Array exposing (Array)
-import Dict exposing (Dict)
+import Chunk exposing (Chunk, ChunkHighlights, SyntaxToken)
+import Dict
 import Diff exposing (DiffLine(..), Side(..))
 import Html exposing (Html, a, button, code, col, colgroup, div, h1, pre, section, span, table, td, text, textarea, tr)
 import Html.Attributes exposing (attribute, class, classList, colspan, disabled, href, id, placeholder, rel, rows, tabindex, target, title, type_, value)
@@ -17,22 +19,21 @@ import Html.Lazy as Lazy
 import Json.Decode as Decode
 import Markdown.Parser
 import Markdown.Renderer
-import Prompt
-import Session
+import Proposal
     exposing
-        ( Anchor(..)
-        , AnchorPosition(..)
-        , Chunk
-        , ChunkHighlights
-        , Interaction(..)
-        , Message(..)
-        , Proposal
+        ( Proposal
         , ProposalApplicability(..)
         , ProposalChange(..)
         , ProposalDecision(..)
         , ReplaceBaseline(..)
+        )
+import Session
+    exposing
+        ( ActiveComposer
+        , ChunkPlacement
+        , Interaction(..)
+        , Message(..)
         , SessionModel
-        , SyntaxToken
         , Thread
         , TurnState(..)
         )
@@ -41,31 +42,28 @@ import Svg
 import Svg.Attributes as SvgAttr
 
 
-type alias Handlers msg =
-    { onDragStart : String -> Side -> Int -> Bool -> msg
-    , onDragEnter : String -> Side -> Int -> msg
-    , onToggleChunk : String -> msg
-    , onOpenChunkComment : String -> msg
-    , onUpdateComposerDraft : String -> msg
-    , onSubmitComposer : msg
-    , onSubmitComposerAndSend : msg
-    , onCancelComposer : msg
-    , onToggleThread : String -> msg
-    , onToggleResolveThread : String -> msg
-    , onUpdateReplyDraft : String -> String -> msg
-    , onSubmitReply : String -> msg
-    , onSubmitReplyAndSend : String -> msg
-    , onAcceptProposal : String -> String -> msg
-    , onStartRejectProposal : String -> String -> msg
-    , onUpdateRejectReason : String -> msg
-    , onSubmitRejectProposal : msg
-    , onSubmitRejectProposalAndSend : msg
-    , onCancelRejectProposal : msg
-    , onDismissProposal : String -> String -> msg
-    , onRequestProposalFix : String -> String -> msg
-    , onToggleTheme : msg
-    , onDismissError : msg
-    }
+type Msg
+    = DragStart String Side Int Bool
+    | DragEnter String Side Int
+    | ToggleChunk String
+    | OpenChunkComment String
+    | UpdateComposerDraft String
+    | SubmitComposer
+    | SubmitComposerAndSend
+    | CancelComposer
+    | ToggleThread String
+    | ToggleResolveThread String
+    | UpdateReplyDraft String String
+    | SubmitReply String
+    | SubmitReplyAndSend String
+    | AcceptProposal String String
+    | StartRejectProposal String String
+    | UpdateRejectReason String
+    | SubmitRejectProposal
+    | SubmitRejectProposalAndSend
+    | CancelRejectProposal
+    | DismissProposal String String
+    | RequestProposalFix String String
 
 
 emptyTokenArray : Array (List SyntaxToken)
@@ -184,48 +182,14 @@ viewBanners dismissMsg session =
             text ""
 
 
-type alias ActiveComposerView =
-    { chunkId : String
-    , anchor : Anchor
-    , draft : String
-    , closing : Bool
-    , draftGuardNotice : Bool
-    }
-
-
-activeComposer : Interaction -> Maybe ActiveComposerView
-activeComposer interaction =
-    case interaction of
-        Composing comp ->
-            Just
-                { chunkId = comp.chunkId
-                , anchor = comp.anchor
-                , draft = comp.draft
-                , closing = False
-                , draftGuardNotice = comp.draftGuardNotice
-                }
-
-        ClosingComposer closing ->
-            Just
-                { chunkId = closing.chunkId
-                , anchor = closing.anchor
-                , draft = closing.draft
-                , closing = True
-                , draftGuardNotice = False
-                }
-
-        _ ->
-            Nothing
-
-
-viewChunk : Handlers msg -> SessionModel -> Int -> Chunk -> Html msg
-viewChunk handlers session index chunk =
+viewChunk : SessionModel -> Int -> Chunk -> Html Msg
+viewChunk session index chunk =
     let
         isCollapsed =
             Set.member chunk.id session.collapsedChunks
 
         isDiff =
-            Session.isChunkDiff chunk
+            Chunk.isDiff chunk
 
         modeLabel =
             if isDiff then
@@ -237,29 +201,17 @@ viewChunk handlers session index chunk =
         folioNum =
             String.fromInt (index + 1)
 
-        indexed =
-            Session.indexThreadsForChunk chunk session.threads
+        placement =
+            Session.placementForChunk chunk session
+
+        top =
+            Session.topItems placement
 
         allChunkThreads =
             List.filter (\t -> t.chunkId == chunk.id) session.threads
 
         queuedCount =
             Session.countPendingMessages allChunkThreads
-
-        maybeComposer =
-            activeComposer session.interaction
-
-        maybeChunkComposer =
-            case maybeComposer of
-                Just comp ->
-                    if comp.chunkId == chunk.id && not (Session.isAnchorAttachedToRow chunk comp.anchor) then
-                        Just comp
-
-                    else
-                        Nothing
-
-                Nothing ->
-                    Nothing
 
         chunkMeta =
             let
@@ -319,14 +271,14 @@ viewChunk handlers session index chunk =
                 ([ span [] [ text lineCountText ] ] ++ revPart ++ notesPart ++ queuedPart)
 
         topDrawer =
-            if List.isEmpty indexed.chunkThreads && maybeChunkComposer == Nothing then
+            if List.isEmpty top.threads && top.composer == Nothing then
                 text ""
 
             else
                 let
                     topClosing =
-                        List.isEmpty indexed.chunkThreads
-                            && (maybeChunkComposer |> Maybe.map .closing |> Maybe.withDefault False)
+                        List.isEmpty top.threads
+                            && (top.composer |> Maybe.map .closing |> Maybe.withDefault False)
                 in
                 div
                     [ class "thread-drawer thread-drawer-top"
@@ -334,10 +286,10 @@ viewChunk handlers session index chunk =
                     ]
                     [ div [ class "thread-drawer-inner" ]
                         [ div [ class "chunk-top-threads" ]
-                            (List.map (viewThread handlers session chunk) indexed.chunkThreads
-                                ++ (case maybeChunkComposer of
+                            (List.map (viewThread session chunk) top.threads
+                                ++ (case top.composer of
                                         Just comp ->
-                                            [ viewComposer handlers (not (List.isEmpty indexed.chunkThreads)) comp ]
+                                            [ viewComposer (not (List.isEmpty top.threads)) comp ]
 
                                         Nothing ->
                                             []
@@ -362,7 +314,7 @@ viewChunk handlers session index chunk =
             [ button
                 [ type_ "button"
                 , class "chunk-toggle"
-                , onClick (handlers.onToggleChunk chunk.id)
+                , onClick (ToggleChunk chunk.id)
                 , title
                     (if isCollapsed then
                         "Expand section"
@@ -390,7 +342,7 @@ viewChunk handlers session index chunk =
                                  else
                                     0
                                 )
-                            , onClick (handlers.onOpenChunkComment chunk.id)
+                            , onClick (OpenChunkComment chunk.id)
                             ]
                             [ text "+ Note on chunk" ]
                         ]
@@ -419,7 +371,7 @@ viewChunk handlers session index chunk =
                         , Keyed.node "tbody"
                             []
                             (List.concatMap
-                                (viewDiffRow handlers session chunk isDiff indexed.byRow maybeHighlights maybeComposer)
+                                (viewDiffRow session chunk isDiff placement maybeHighlights)
                                 chunk.lines
                             )
                         ]
@@ -429,61 +381,21 @@ viewChunk handlers session index chunk =
         ]
 
 
-sideKey : Side -> String
-sideKey side =
-    case side of
-        OldSide ->
-            "old"
-
-        NewSide ->
-            "new"
-
-
-composerEndingAt : Maybe ActiveComposerView -> String -> ( Side, Int ) -> Maybe ActiveComposerView
-composerEndingAt maybeComposer chunkId ( side, lineNum ) =
-    case maybeComposer of
-        Just comp ->
-            if comp.chunkId == chunkId then
-                case comp.anchor of
-                    LineAnchor info ->
-                        case info.position of
-                            Attached pos ->
-                                if info.side == side && pos.endLine == lineNum then
-                                    Just comp
-
-                                else
-                                    Nothing
-
-                            Detached _ ->
-                                Nothing
-
-                    ChunkAnchor ->
-                        Nothing
-
-            else
-                Nothing
-
-        Nothing ->
-            Nothing
-
-
 viewDiffRow :
-    Handlers msg
-    -> SessionModel
+    SessionModel
     -> Chunk
     -> Bool
-    -> Dict ( String, Int ) (List Thread)
+    -> ChunkPlacement
     -> Maybe ChunkHighlights
-    -> Maybe ActiveComposerView
     -> DiffLine
-    -> List ( String, Html msg )
-viewDiffRow handlers session chunk isDiff threadsByRow maybeHighlights maybeComposer line =
+    -> List ( String, Html Msg )
+viewDiffRow session chunk isDiff placement maybeHighlights line =
     let
         ( side, lineNum ) =
             Diff.lineAnchor line
 
         rowKey =
-            sideKey side ++ "-" ++ String.fromInt lineNum
+            Chunk.sideKey side ++ "-" ++ String.fromInt lineNum
 
         selected =
             Session.isRowSelected session.interaction chunk.id ( side, lineNum )
@@ -521,7 +433,7 @@ viewDiffRow handlers session chunk isDiff threadsByRow maybeHighlights maybeComp
                     }
 
         gutterAttrs =
-            [ onMouseDownLine (handlers.onDragStart chunk.id side lineNum)
+            [ onMouseDownLine (DragStart chunk.id side lineNum)
             , title "Click or drag to comment"
             ]
 
@@ -547,7 +459,7 @@ viewDiffRow handlers session chunk isDiff threadsByRow maybeHighlights maybeComp
             , tr
                 [ class rowInfo.rowClass
                 , classList [ ( "diff-selected", selected ) ]
-                , onMouseEnter (handlers.onDragEnter chunk.id side lineNum)
+                , onMouseEnter (DragEnter chunk.id side lineNum)
                 ]
                 [ oldNumCell
                 , newNumCell
@@ -557,32 +469,29 @@ viewDiffRow handlers session chunk isDiff threadsByRow maybeHighlights maybeComp
                 ]
             )
 
-        anchoredThreads =
-            Dict.get ( sideKey side, lineNum ) threadsByRow |> Maybe.withDefault []
-
-        maybeInlineComposer =
-            composerEndingAt maybeComposer chunk.id ( side, lineNum )
+        items =
+            Session.rowItems ( side, lineNum ) placement
 
         inlineWidgets =
-            List.map (viewThread handlers session chunk) anchoredThreads
-                ++ (case maybeInlineComposer of
+            List.map (viewThread session chunk) items.threads
+                ++ (case items.composer of
                         Just comp ->
-                            [ viewComposer handlers (not (List.isEmpty anchoredThreads)) comp ]
+                            [ viewComposer (not (List.isEmpty items.threads)) comp ]
 
                         Nothing ->
                             []
                    )
 
         drawerClosing =
-            List.isEmpty anchoredThreads
-                && (maybeInlineComposer |> Maybe.map .closing |> Maybe.withDefault False)
+            List.isEmpty items.threads
+                && (items.composer |> Maybe.map .closing |> Maybe.withDefault False)
 
         widgetKey =
-            if List.isEmpty anchoredThreads then
+            if List.isEmpty items.threads then
                 "widgets-composer-" ++ rowKey
 
             else
-                "widgets-" ++ String.join "," (List.map .id anchoredThreads)
+                "widgets-" ++ String.join "," (List.map .id items.threads)
     in
     if List.isEmpty inlineWidgets then
         [ codeRow ]
@@ -631,15 +540,15 @@ viewCodeCell tokenArray idx fallbackText =
     pre [ class "code-pre" ] [ code [] content ]
 
 
-viewComposer : Handlers msg -> Bool -> ActiveComposerView -> Html msg
-viewComposer handlers hasSiblings comp =
+viewComposer : Bool -> ActiveComposer -> Html Msg
+viewComposer hasSiblings comp =
     let
         card =
             div [ class "thread-card composer-card" ]
                 [ div [ class "thread-header" ]
                     [ div [ class "thread-header-left" ]
                         [ span [ class "pilcrow" ] [ text "¶" ]
-                        , span [ class "thread-anchor-badge" ] [ text ("New note on " ++ Prompt.formatAnchorLabel comp.anchor) ]
+                        , span [ class "thread-anchor-badge" ] [ text ("New note on " ++ Anchor.formatLabel comp.anchor) ]
                         ]
                     , if comp.draftGuardNotice then
                         span [ class "pending-badge" ] [ text "finish or cancel this note first" ]
@@ -653,17 +562,17 @@ viewComposer handlers hasSiblings comp =
                     , rows 3
                     , placeholder "Write a note... (Cmd/Ctrl+Enter to add, Esc to cancel)"
                     , value comp.draft
-                    , onInput handlers.onUpdateComposerDraft
-                    , onComposerKey handlers.onSubmitComposer handlers.onSubmitComposerAndSend handlers.onCancelComposer
+                    , onInput UpdateComposerDraft
+                    , onComposerKey SubmitComposer SubmitComposerAndSend CancelComposer
                     ]
                     []
                 , div [ class "composer-actions" ]
-                    [ button [ type_ "button", class "btn btn-subtle", onClick handlers.onCancelComposer ] [ text "Cancel" ]
+                    [ button [ type_ "button", class "btn btn-subtle", onClick CancelComposer ] [ text "Cancel" ]
                     , button
                         [ type_ "button"
                         , class "btn btn-secondary"
                         , disabled (comp.closing || String.isEmpty (String.trim comp.draft))
-                        , onClick handlers.onSubmitComposer
+                        , onClick SubmitComposer
                         ]
                         [ text "Add Note" ]
                     ]
@@ -680,8 +589,8 @@ viewComposer handlers hasSiblings comp =
         card
 
 
-viewThread : Handlers msg -> SessionModel -> Chunk -> Thread -> Html msg
-viewThread handlers session chunk thread =
+viewThread : SessionModel -> Chunk -> Thread -> Html Msg
+viewThread session chunk thread =
     let
         isCollapsed =
             Set.member thread.id session.collapsedThreads
@@ -693,7 +602,7 @@ viewThread handlers session chunk thread =
             not thread.resolved && Session.hasUnsentUserMessage thread
 
         anchorEdited =
-            Session.isAnchorEdited chunk thread.anchor
+            Anchor.isEdited chunk thread.anchor
 
         msgCount =
             List.length thread.messages
@@ -718,14 +627,21 @@ viewThread handlers session chunk thread =
             case thread.anchor of
                 LineAnchor info ->
                     case info.position of
-                        Detached _ ->
+                        Detached det ->
                             if List.isEmpty info.origin.quotedLines then
                                 text ""
 
                             else
                                 div [ class "detached-quote" ]
                                     [ div [ class "detached-quote-label" ]
-                                        [ text ("Original lines (rev " ++ String.fromInt info.origin.rev ++ " · detached)") ]
+                                        [ text
+                                            ("Original lines (rev "
+                                                ++ String.fromInt info.origin.rev
+                                                ++ " · detached at rev "
+                                                ++ String.fromInt det.atRev
+                                                ++ ")"
+                                            )
+                                        ]
                                     , pre [ class "detached-quote-code" ]
                                         [ code [] [ text (String.join "\n" info.origin.quotedLines) ] ]
                                     ]
@@ -747,7 +663,7 @@ viewThread handlers session chunk thread =
             [ button
                 [ type_ "button"
                 , class "thread-toggle"
-                , onClick (handlers.onToggleThread thread.id)
+                , onClick (ToggleThread thread.id)
                 , title
                     (if isCollapsed then
                         "Expand thread"
@@ -760,7 +676,7 @@ viewThread handlers session chunk thread =
                 , span [ class "pilcrow" ] [ text "¶" ]
                 , span [ class "thread-id" ] [ text thread.id ]
                 , span [ class "thread-dot" ] [ text "·" ]
-                , span [ class "thread-anchor-badge" ] [ text (Prompt.formatAnchorLabel thread.anchor) ]
+                , span [ class "thread-anchor-badge" ] [ text (Anchor.formatLabel thread.anchor) ]
                 , if anchorEdited then
                     span
                         [ class "anchor-edited-badge"
@@ -791,7 +707,7 @@ viewThread handlers session chunk thread =
                 , button
                     [ type_ "button"
                     , class "btn btn-subtle thread-resolve-btn"
-                    , onClick (handlers.onToggleResolveThread thread.id)
+                    , onClick (ToggleResolveThread thread.id)
                     ]
                     [ text resolveLabel ]
                 ]
@@ -802,15 +718,15 @@ viewThread handlers session chunk thread =
                     [ detachedQuote
                     , Keyed.node "div"
                         [ class "thread-messages" ]
-                        (List.map (\m -> ( Session.messageId m, viewMessage handlers session chunk thread m )) thread.messages)
+                        (List.map (\m -> ( Session.messageId m, viewMessage session chunk thread m )) thread.messages)
                     , div [ class "reply-box" ]
                         [ textarea
                             [ class "comment-input"
                             , rows 2
                             , placeholder "Reply... (Cmd/Ctrl+Enter to add)"
                             , value replyDraft
-                            , onInput (handlers.onUpdateReplyDraft thread.id)
-                            , onReplyKey (handlers.onSubmitReply thread.id) (handlers.onSubmitReplyAndSend thread.id)
+                            , onInput (UpdateReplyDraft thread.id)
+                            , onReplyKey (SubmitReply thread.id) (SubmitReplyAndSend thread.id)
                             ]
                             []
                         , div [ class "composer-actions" ]
@@ -818,7 +734,7 @@ viewThread handlers session chunk thread =
                                 [ type_ "button"
                                 , class "btn btn-secondary"
                                 , disabled (String.isEmpty (String.trim replyDraft))
-                                , onClick (handlers.onSubmitReply thread.id)
+                                , onClick (SubmitReply thread.id)
                                 ]
                                 [ text "Reply" ]
                             ]
@@ -829,8 +745,8 @@ viewThread handlers session chunk thread =
         ]
 
 
-viewMessage : Handlers msg -> SessionModel -> Chunk -> Thread -> Message -> Html msg
-viewMessage handlers session chunk thread message =
+viewMessage : SessionModel -> Chunk -> Thread -> Message -> Html Msg
+viewMessage session chunk thread message =
     let
         msgInfo =
             case message of
@@ -866,7 +782,7 @@ viewMessage handlers session chunk thread message =
                 , Lazy.lazy viewMarkdownBody msgInfo.body
                 , case msgInfo.proposal of
                     Just prop ->
-                        viewProposal handlers session chunk thread msgInfo.id prop
+                        viewProposal session chunk thread msgInfo.id prop
 
                     Nothing ->
                         text ""
@@ -875,14 +791,14 @@ viewMessage handlers session chunk thread message =
         ]
 
 
-viewProposal : Handlers msg -> SessionModel -> Chunk -> Thread -> String -> Proposal -> Html msg
-viewProposal handlers session chunk thread msgId proposal =
+viewProposal : SessionModel -> Chunk -> Thread -> String -> Proposal -> Html Msg
+viewProposal session chunk thread msgId proposal =
     let
         isBusy =
             session.turnState /= Idle
 
         applicability =
-            Session.evaluateProposal chunk thread proposal
+            Proposal.evaluate { threadId = thread.id, messageId = msgId, anchor = thread.anchor } chunk proposal
 
         headerLabel =
             case ( proposal.change, proposal.decision, applicability ) of
@@ -1017,22 +933,22 @@ viewProposal handlers session chunk thread msgId proposal =
                                     , rows 2
                                     , placeholder "Why reject this edit? (Cmd/Ctrl+Enter to reject, Esc to cancel)"
                                     , value rej.reason
-                                    , onInput handlers.onUpdateRejectReason
-                                    , onComposerKey handlers.onSubmitRejectProposal handlers.onSubmitRejectProposalAndSend handlers.onCancelRejectProposal
+                                    , onInput UpdateRejectReason
+                                    , onComposerKey SubmitRejectProposal SubmitRejectProposalAndSend CancelRejectProposal
                                     ]
                                     []
                                 , div [ class "proposal-actions" ]
                                     [ button
                                         [ type_ "button"
                                         , class "btn btn-subtle"
-                                        , onClick handlers.onCancelRejectProposal
+                                        , onClick CancelRejectProposal
                                         ]
                                         [ text "Cancel" ]
                                     , button
                                         [ type_ "button"
                                         , class "btn btn-danger"
                                         , disabled (isBusy || String.isEmpty (String.trim rej.reason))
-                                        , onClick handlers.onSubmitRejectProposal
+                                        , onClick SubmitRejectProposal
                                         ]
                                         [ text "Reject" ]
                                     ]
@@ -1046,14 +962,14 @@ viewProposal handlers session chunk thread msgId proposal =
                                             [ type_ "button"
                                             , class "btn btn-subtle"
                                             , disabled isBusy
-                                            , onClick (handlers.onStartRejectProposal thread.id msgId)
+                                            , onClick (StartRejectProposal thread.id msgId)
                                             ]
                                             [ text "Reject" ]
                                         , button
                                             [ type_ "button"
                                             , class "btn btn-accept"
                                             , disabled isBusy
-                                            , onClick (handlers.onAcceptProposal thread.id msgId)
+                                            , onClick (AcceptProposal thread.id msgId)
                                             ]
                                             [ text "Accept" ]
                                         ]
@@ -1067,14 +983,14 @@ viewProposal handlers session chunk thread msgId proposal =
                                                 [ type_ "button"
                                                 , class "btn btn-subtle"
                                                 , disabled isBusy
-                                                , onClick (handlers.onDismissProposal thread.id msgId)
+                                                , onClick (DismissProposal thread.id msgId)
                                                 ]
                                                 [ text "Dismiss" ]
                                             , button
                                                 [ type_ "button"
                                                 , class "btn btn-secondary"
                                                 , disabled isBusy
-                                                , onClick (handlers.onRequestProposalFix thread.id msgId)
+                                                , onClick (RequestProposalFix thread.id msgId)
                                                 ]
                                                 [ text "Request fix" ]
                                             ]
@@ -1089,14 +1005,14 @@ viewProposal handlers session chunk thread msgId proposal =
                                                 [ type_ "button"
                                                 , class "btn btn-subtle"
                                                 , disabled isBusy
-                                                , onClick (handlers.onDismissProposal thread.id msgId)
+                                                , onClick (DismissProposal thread.id msgId)
                                                 ]
                                                 [ text "Dismiss" ]
                                             , button
                                                 [ type_ "button"
                                                 , class "btn btn-secondary"
                                                 , disabled isBusy
-                                                , onClick (handlers.onRequestProposalFix thread.id msgId)
+                                                , onClick (RequestProposalFix thread.id msgId)
                                                 ]
                                                 [ text "Request fix" ]
                                             ]

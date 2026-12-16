@@ -1,30 +1,19 @@
-module Prompt exposing (TurnPayload, buildFinishPrompt, buildTurnPayload, formatAnchorLabel)
+module Prompt exposing (formatFinishPrompt, formatTurnPrompt)
 
-import Dict
-import Diff exposing (DiffLine(..), Side(..))
-import Session
+import Anchor exposing (Anchor(..), AnchorPosition(..))
+import Chunk exposing (Chunk)
+import Dict exposing (Dict)
+import Diff exposing (DiffHunk(..), DiffLine(..), Side(..))
+import Proposal
     exposing
-        ( Anchor(..)
-        , AnchorPosition(..)
-        , Chunk
-        , Message(..)
-        , PendingTurnEntry
-        , Proposal
+        ( Proposal
         , ProposalApplicability(..)
         , ProposalChange(..)
         , ProposalDecision(..)
         , ReplaceBaseline(..)
-        , SessionModel
-        , Thread
         )
+import Session exposing (Message(..), PreparedTurn, SessionModel, Thread)
 import Set
-
-
-type alias TurnPayload =
-    { prompt : String
-    , threadIds : List String
-    , pendingByThread : Dict.Dict String PendingTurnEntry
-    }
 
 
 codeFenceFor : String -> String
@@ -47,11 +36,62 @@ codeFenceFor content =
     String.repeat (max 3 (longest + 1)) "`"
 
 
-formatChunkSnapshot : Chunk -> String
-formatChunkSnapshot chunk =
+formatHunksSinceLastTurn : Chunk -> String
+formatHunksSinceLastTurn chunk =
+    if chunk.current == chunk.agentSeen.current then
+        ""
+
+    else
+        let
+            hunks =
+                Diff.diffLines chunk.agentSeen.current chunk.current
+                    |> Diff.groupHunks
+
+            formatHunk hunk =
+                case hunk of
+                    ContextHunk ctx ->
+                        let
+                            len =
+                                List.length ctx
+                        in
+                        if len <= 4 then
+                            List.map (\c -> "  " ++ c.text) ctx
+
+                        else
+                            (List.take 2 ctx |> List.map (\c -> "  " ++ c.text))
+                                ++ [ "..." ]
+                                ++ (List.drop (len - 2) ctx |> List.map (\c -> "  " ++ c.text))
+
+                    EditHunk edit ->
+                        List.map (\r -> "- " ++ r.text) edit.removed
+                            ++ List.map (\a -> "+ " ++ a.text) edit.added
+
+            diffText =
+                hunks
+                    |> List.concatMap formatHunk
+                    |> String.join "\n"
+
+            fence =
+                codeFenceFor diffText
+        in
+        "\nChanged since your last turn (rev "
+            ++ String.fromInt chunk.agentSeen.rev
+            ++ " → rev "
+            ++ String.fromInt chunk.rev
+            ++ "):\n"
+            ++ fence
+            ++ "diff\n"
+            ++ diffText
+            ++ "\n"
+            ++ fence
+            ++ "\n"
+
+
+formatChunkSnapshot : Bool -> Chunk -> String
+formatChunkSnapshot includeDelta chunk =
     let
         kindLabel =
-            if Session.isChunkDiff chunk then
+            if Chunk.isDiff chunk then
                 "diff"
 
             else
@@ -69,6 +109,13 @@ formatChunkSnapshot chunk =
 
         fence =
             codeFenceFor chunk.current
+
+        deltaBlock =
+            if includeDelta then
+                formatHunksSinceLastTurn chunk
+
+            else
+                ""
     in
     "### Chunk `"
         ++ chunk.id
@@ -77,7 +124,9 @@ formatChunkSnapshot chunk =
         ++ " ("
         ++ kindLabel
         ++ revSuffix
-        ++ ")\n"
+        ++ ")"
+        ++ deltaBlock
+        ++ "\n"
         ++ fence
         ++ langHint
         ++ "\n"
@@ -86,8 +135,52 @@ formatChunkSnapshot chunk =
         ++ fence
 
 
-buildFinishPrompt : SessionModel -> String
-buildFinishPrompt session =
+formatTurnPrompt : SessionModel -> PreparedTurn -> String
+formatTurnPrompt session prepared =
+    let
+        chunkMap =
+            session.chunks
+                |> List.map (\c -> ( c.id, c ))
+                |> Dict.fromList
+
+        pendingIdSet =
+            Set.fromList prepared.threadIds
+
+        pendingThreads =
+            List.filter (\t -> Set.member t.id pendingIdSet) session.threads
+
+        relevantChunkIds =
+            Dict.keys prepared.sentSnapshots |> Set.fromList
+
+        relevantChunks =
+            List.filter (\c -> Set.member c.id relevantChunkIds) session.chunks
+
+        chunksSection =
+            if List.isEmpty relevantChunks then
+                ""
+
+            else
+                "\n## Current chunk contents\n\n"
+                    ++ (relevantChunks |> List.map (formatChunkSnapshot True) |> String.join "\n\n")
+                    ++ "\n\n"
+
+        headerText =
+            "The user sent comments from the proof review session \""
+                ++ session.title
+                ++ "\" ("
+                ++ session.sessionId
+                ++ ").\n"
+                ++ "Reply to every pending thread below by calling `proof_respond` with matching `threadId` values.\n"
+                ++ "To propose a code edit the user can accept inline, attach a `proposal` (`kind: \"patch\"` with exact `oldText`/`newText` from the current chunk content, or `kind: \"replace_chunk\"` to replace the entire chunk).\n"
+    in
+    headerText
+        ++ chunksSection
+        ++ "## Pending threads\n\n"
+        ++ (pendingThreads |> List.map (formatThreadBlock chunkMap) |> String.join "\n\n")
+
+
+formatFinishPrompt : SessionModel -> String
+formatFinishPrompt session =
     let
         chunkMap =
             session.chunks
@@ -100,7 +193,7 @@ buildFinishPrompt session =
                     (\c ->
                         let
                             kindLabel =
-                                if Session.isChunkDiff c then
+                                if Chunk.isDiff c then
                                     "diff"
 
                                 else
@@ -126,7 +219,7 @@ buildFinishPrompt session =
 
             else
                 "\n\n## Updated chunk contents\n\n"
-                    ++ (editedChunks |> List.map formatChunkSnapshot |> String.join "\n\n")
+                    ++ (editedChunks |> List.map (formatChunkSnapshot False) |> String.join "\n\n")
 
         ( resolvedThreads, openThreads ) =
             List.partition .resolved session.threads
@@ -164,7 +257,7 @@ buildFinishPrompt session =
         ++ notesBody
 
 
-formatThreadBlock : Dict.Dict String Chunk -> Thread -> String
+formatThreadBlock : Dict String Chunk -> Thread -> String
 formatThreadBlock chunkMap thread =
     let
         maybeChunk =
@@ -179,7 +272,7 @@ formatThreadBlock chunkMap thread =
                     thread.chunkId
 
         anchorDesc =
-            formatAnchorLabel thread.anchor
+            Anchor.formatLabel thread.anchor
 
         snippetBlock =
             case maybeChunk of
@@ -218,88 +311,8 @@ formatThreadBlock chunkMap thread =
         ++ messagesText
 
 
-buildTurnPayload : SessionModel -> TurnPayload
-buildTurnPayload session =
-    let
-        chunkMap =
-            session.chunks
-                |> List.map (\c -> ( c.id, c ))
-                |> Dict.fromList
-
-        pendingThreads =
-            List.filter (\t -> not t.resolved && Session.hasUnsentUserMessage t) session.threads
-
-        threadIds =
-            List.map .id pendingThreads
-
-        pendingChunkIds =
-            pendingThreads
-                |> List.map .chunkId
-                |> Set.fromList
-
-        relevantChunks =
-            List.filter (\c -> Set.member c.id pendingChunkIds || c.rev > 0) session.chunks
-
-        chunksSection =
-            if List.isEmpty relevantChunks then
-                ""
-
-            else
-                "\n## Current chunk contents\n\n"
-                    ++ (relevantChunks |> List.map formatChunkSnapshot |> String.join "\n\n")
-                    ++ "\n\n"
-
-        unsentIdsFor thread =
-            thread.messages
-                |> List.filterMap
-                    (\m ->
-                        case m of
-                            UserMessage rec ->
-                                if not rec.sent then
-                                    Just rec.id
-
-                                else
-                                    Nothing
-
-                            AgentMessage _ ->
-                                Nothing
-                    )
-
-        pendingByThread =
-            pendingThreads
-                |> List.map
-                    (\t ->
-                        let
-                            rev =
-                                Dict.get t.chunkId chunkMap
-                                    |> Maybe.map .rev
-                                    |> Maybe.withDefault 0
-                        in
-                        ( t.id, { msgIds = unsentIdsFor t, chunkRev = rev } )
-                    )
-                |> Dict.fromList
-
-        headerText =
-            "The user sent comments from the proof review session \""
-                ++ session.title
-                ++ "\" ("
-                ++ session.sessionId
-                ++ ").\n"
-                ++ "Reply to every pending thread below by calling `proof_respond` with matching `threadId` values.\n"
-                ++ "To propose a code edit the user can accept inline, attach a `proposal` (`kind: \"patch\"` with exact `oldText`/`newText` from the current chunk content, or `kind: \"replace_chunk\"` to replace the entire chunk).\n"
-    in
-    { prompt =
-        headerText
-            ++ chunksSection
-            ++ "## Pending threads\n\n"
-            ++ (pendingThreads |> List.map (formatThreadBlock chunkMap) |> String.join "\n\n")
-    , threadIds = threadIds
-    , pendingByThread = pendingByThread
-    }
-
-
-formatProposalSummary : Maybe Chunk -> Thread -> Proposal -> String
-formatProposalSummary maybeChunk thread prop =
+formatProposalSummary : Maybe Chunk -> Thread -> String -> Proposal -> String
+formatProposalSummary maybeChunk thread msgId prop =
     let
         kindDesc =
             case prop.change of
@@ -319,7 +332,7 @@ formatProposalSummary maybeChunk thread prop =
                 ProposalPending ->
                     case maybeChunk of
                         Just chunk ->
-                            case Session.evaluateProposal chunk thread prop of
+                            case Proposal.evaluate { threadId = thread.id, messageId = msgId, anchor = thread.anchor } chunk prop of
                                 ProposalApplicable _ ->
                                     "pending"
 
@@ -365,7 +378,7 @@ formatMessageLine maybeChunk thread msg =
             let
                 proposalSuffix =
                     rec.proposal
-                        |> Maybe.map (formatProposalSummary maybeChunk thread)
+                        |> Maybe.map (formatProposalSummary maybeChunk thread rec.id)
                         |> Maybe.withDefault ""
             in
             "- **Agent**: " ++ rec.body ++ proposalSuffix
@@ -392,7 +405,7 @@ extractAnchorSnippet chunk anchor =
                         matchesLine line =
                             let
                                 maybeNum =
-                                    case info.side of
+                                    case pos.side of
                                         OldSide ->
                                             Diff.oldLineNum line
 
@@ -420,7 +433,7 @@ extractAnchorSnippet chunk anchor =
                                             "+"
 
                                 numStr =
-                                    (case info.side of
+                                    (case pos.side of
                                         OldSide ->
                                             Diff.oldLineNum line
 
@@ -436,36 +449,3 @@ extractAnchorSnippet chunk anchor =
                         |> List.filter matchesLine
                         |> List.map formatLine
                         |> String.join "\n"
-
-
-formatLineRange : Side -> Int -> Int -> String
-formatLineRange side startLine endLine =
-    let
-        sidePrefix =
-            case side of
-                OldSide ->
-                    "old "
-
-                NewSide ->
-                    ""
-    in
-    if startLine == endLine then
-        sidePrefix ++ "L" ++ String.fromInt startLine
-
-    else
-        sidePrefix ++ "L" ++ String.fromInt startLine ++ "-L" ++ String.fromInt endLine
-
-
-formatAnchorLabel : Anchor -> String
-formatAnchorLabel anchor =
-    case anchor of
-        ChunkAnchor ->
-            "chunk"
-
-        LineAnchor info ->
-            case info.position of
-                Attached pos ->
-                    formatLineRange info.side pos.startLine pos.endLine
-
-                Detached _ ->
-                    formatLineRange info.side info.origin.startLine info.origin.endLine ++ " · detached"

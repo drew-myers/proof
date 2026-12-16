@@ -4,7 +4,6 @@ import Browser
 import Browser.Dom as Dom
 import Browser.Events
 import Codec
-import Diff exposing (Side)
 import Html exposing (button, div, h1, header, main_, span, text)
 import Html.Attributes exposing (class, classList, disabled, title, type_)
 import Html.Events exposing (onClick)
@@ -114,29 +113,9 @@ init flags =
 
 
 type SessionMsg
-    = DragStart String Side Int Bool
-    | DragEnter String Side Int
+    = FromView View.Msg
     | DragEnd
-    | ToggleChunk String
-    | ToggleThread String
-    | ToggleResolveThread String
-    | OpenChunkComment String
-    | UpdateComposerDraft String
-    | SubmitComposer
-    | CancelComposer
     | FinishCloseComposer Int
-    | UpdateReplyDraft String String
-    | SubmitReply String
-    | SubmitComposerAndSend
-    | SubmitReplyAndSend String
-    | AcceptProposal String String
-    | StartRejectProposal String String
-    | UpdateRejectReason String
-    | CancelRejectProposal
-    | SubmitRejectProposal
-    | SubmitRejectProposalAndSend
-    | DismissProposal String String
-    | RequestProposalFix String String
     | TriggerAgentTurn
     | AgentTurnPosted (Result Http.Error ())
     | PollTick Time.Posix
@@ -195,10 +174,10 @@ update msg model =
         ( InitLoaded (Ok payload), Loading boot ) ->
             let
                 session =
-                    Session.fromInit payload boot.saved boot.storageCorrupt
+                    Session.fromInit payload boot.saved
 
                 persistCmd =
-                    if session.storageCorrupt then
+                    if boot.storageCorrupt then
                         Cmd.none
 
                     else
@@ -231,36 +210,14 @@ update msg model =
                 ( model, Cmd.none )
 
             else if Session.hasUnsavedDrafts session then
-                let
-                    revealed =
-                        if Session.hasNonEmptyDraft session.interaction then
-                            case session.interaction of
-                                Composing comp ->
-                                    { session
-                                        | interaction = Composing { comp | draftGuardNotice = True }
-                                        , error = Just "Add or cancel your unsaved draft before finishing."
-                                    }
-
-                                RejectingProposal rej ->
-                                    { session
-                                        | interaction = RejectingProposal { rej | draftGuardNotice = True }
-                                        , error = Just "Submit or cancel your rejection note before finishing."
-                                    }
-
-                                _ ->
-                                    { session | error = Just "Add or clear your unsaved reply draft before finishing." }
-
-                        else
-                            { session | error = Just "Add or clear your unsaved reply draft before finishing." }
-                in
-                ( { model | phase = Ready NotClosing revealed }
+                ( { model | phase = Ready NotClosing (Session.revealActiveDraftGuard session) }
                 , Cmd.none
                 )
 
             else
                 let
                     finishPrompt =
-                        Prompt.buildFinishPrompt session
+                        Prompt.formatFinishPrompt session
                 in
                 ( { model | phase = Ready SubmittingFinish { session | error = Nothing } }
                 , postFinish finishPrompt
@@ -316,8 +273,15 @@ update msg model =
 
             else
                 let
-                    ( nextSession, cmd ) =
+                    ( nextSession, effectCmd ) =
                         updateSession sessionMsg session
+
+                    persistCmd =
+                        if Session.toPersisted nextSession /= Session.toPersisted session then
+                            persistSession nextSession
+
+                        else
+                            Cmd.none
 
                     nextCloseFlow =
                         if nextSession.turnState /= Idle then
@@ -326,7 +290,9 @@ update msg model =
                         else
                             closeFlow
                 in
-                ( { model | phase = Ready nextCloseFlow nextSession }, cmd )
+                ( { model | phase = Ready nextCloseFlow nextSession }
+                , Cmd.batch [ persistCmd, effectCmd ]
+                )
 
         _ ->
             ( model, Cmd.none )
@@ -335,23 +301,8 @@ update msg model =
 updateSession : SessionMsg -> SessionModel -> ( SessionModel, Cmd Msg )
 updateSession msg session =
     case msg of
-        DragStart chunkId side lineNum shiftKey ->
-            let
-                ( nextSession, shouldFocus ) =
-                    Session.startDrag chunkId side lineNum shiftKey session
-            in
-            ( nextSession
-            , if shouldFocus then
-                focusActiveInput nextSession
-
-              else
-                Cmd.none
-            )
-
-        DragEnter chunkId side lineNum ->
-            ( Session.updateDrag chunkId side lineNum session
-            , Cmd.none
-            )
+        FromView viewMsg ->
+            updateViewMsg viewMsg session
 
         DragEnd ->
             let
@@ -366,214 +317,17 @@ updateSession msg session =
                 Cmd.none
             )
 
-        OpenChunkComment chunkId ->
-            let
-                ( nextSession, shouldFocus ) =
-                    Session.openChunkNote chunkId session
-            in
-            ( nextSession
-            , if shouldFocus then
-                focusActiveInput nextSession
-
-              else
-                Cmd.none
-            )
-
-        ToggleChunk chunkId ->
-            let
-                updated =
-                    Session.toggleChunk chunkId session
-                        |> clearStorageCorrupt
-            in
-            ( updated, persistSession updated )
-
-        ToggleThread threadId ->
-            let
-                updated =
-                    Session.toggleThread threadId session
-                        |> clearStorageCorrupt
-            in
-            ( updated, persistSession updated )
-
-        ToggleResolveThread threadId ->
-            let
-                updated =
-                    Session.toggleResolveThread threadId session
-                        |> clearStorageCorrupt
-            in
-            ( updated, persistSession updated )
-
-        UpdateComposerDraft textValue ->
-            ( Session.setComposerDraft textValue session
-            , Cmd.none
-            )
-
-        CancelComposer ->
-            let
-                ( nextSession, maybeToken ) =
-                    Session.cancelComposer session
-            in
-            ( nextSession
-            , case maybeToken of
-                Just token ->
-                    Process.sleep 320 |> Task.perform (\_ -> ForSession (FinishCloseComposer token))
-
-                Nothing ->
-                    Cmd.none
-            )
-
         FinishCloseComposer token ->
-            ( Session.finishCloseComposer token session
-            , Cmd.none
-            )
-
-        SubmitComposer ->
-            let
-                ( nextSession, didSubmit ) =
-                    Session.submitComposer session
-            in
-            if didSubmit then
-                let
-                    cleaned =
-                        clearStorageCorrupt nextSession
-                in
-                ( cleaned, persistSession cleaned )
-
-            else
-                ( nextSession, Cmd.none )
-
-        UpdateReplyDraft threadId textValue ->
-            let
-                updated =
-                    Session.updateReplyDraft threadId textValue session
-                        |> clearStorageCorrupt
-            in
-            ( updated, persistSession updated )
-
-        SubmitReply threadId ->
-            let
-                ( nextSession, didAdd ) =
-                    Session.addReply threadId session
-            in
-            if didAdd then
-                let
-                    cleaned =
-                        clearStorageCorrupt nextSession
-                in
-                ( cleaned, persistSession cleaned )
-
-            else
-                ( nextSession, Cmd.none )
-
-        SubmitComposerAndSend ->
-            commitAndSend Session.submitComposer session
-
-        SubmitReplyAndSend threadId ->
-            commitAndSend (Session.addReply threadId) session
-
-        AcceptProposal threadId msgId ->
-            case Session.acceptProposal threadId msgId session of
-                Ok ( nextSession, updatedChunk ) ->
-                    let
-                        cleaned =
-                            clearStorageCorrupt nextSession
-                    in
-                    ( cleaned
-                    , Cmd.batch
-                        [ persistSession cleaned
-                        , requestHighlights (Codec.encodeHighlightJobs [ updatedChunk ])
-                        ]
-                    )
-
-                Err errMsg ->
-                    ( { session | error = Just errMsg }, Cmd.none )
-
-        StartRejectProposal threadId msgId ->
-            let
-                ( nextSession, shouldFocus ) =
-                    Session.startRejectProposal threadId msgId session
-            in
-            ( nextSession
-            , if shouldFocus then
-                focusActiveInput nextSession
-
-              else
-                Cmd.none
-            )
-
-        UpdateRejectReason textValue ->
-            ( Session.setRejectReason textValue session
-            , Cmd.none
-            )
-
-        CancelRejectProposal ->
-            ( Session.cancelRejectProposal session
-            , Cmd.none
-            )
-
-        SubmitRejectProposal ->
-            let
-                ( nextSession, didSubmit ) =
-                    Session.submitRejectProposal session
-            in
-            if didSubmit then
-                let
-                    cleaned =
-                        clearStorageCorrupt nextSession
-                in
-                ( cleaned, persistSession cleaned )
-
-            else
-                ( nextSession, Cmd.none )
-
-        SubmitRejectProposalAndSend ->
-            commitAndSend Session.submitRejectProposal session
-
-        DismissProposal threadId msgId ->
-            let
-                ( nextSession, didDismiss ) =
-                    Session.dismissProposal threadId msgId session
-            in
-            if didDismiss then
-                let
-                    cleaned =
-                        clearStorageCorrupt nextSession
-                in
-                ( cleaned, persistSession cleaned )
-
-            else
-                ( nextSession, Cmd.none )
-
-        RequestProposalFix threadId msgId ->
-            let
-                ( nextSession, didAdd ) =
-                    Session.requestProposalFix threadId msgId session
-            in
-            if didAdd then
-                let
-                    cleaned =
-                        clearStorageCorrupt nextSession
-                in
-                ( cleaned, persistSession cleaned )
-
-            else
-                ( nextSession, Cmd.none )
+            ( Session.finishCloseComposer token session, Cmd.none )
 
         TriggerAgentTurn ->
             startAgentTurn session
 
         AgentTurnPosted (Ok ()) ->
-            let
-                confirmed =
-                    Session.confirmTurnSent session
-                        |> clearStorageCorrupt
-            in
-            ( confirmed, persistSession confirmed )
+            ( Session.confirmTurnSent session, Cmd.none )
 
         AgentTurnPosted (Err err) ->
-            ( Session.failTurnPost (httpErrorToString err) session
-            , Cmd.none
-            )
+            ( Session.failTurnPost (httpErrorToString err) session, Cmd.none )
 
         PollTick _ ->
             let
@@ -591,47 +345,149 @@ updateSession msg session =
             let
                 mapped =
                     Result.mapError httpErrorToString result
-
-                ( nextSession, shouldPersist ) =
-                    Session.handleStatusPoll turnId mapped session
             in
-            ( nextSession
-            , if shouldPersist then
-                persistSession (clearStorageCorrupt nextSession)
-
-              else
-                Cmd.none
-            )
+            ( Session.handleStatusPoll turnId mapped session, Cmd.none )
 
         DismissError ->
             ( { session | error = Nothing }, Cmd.none )
 
 
+updateViewMsg : View.Msg -> SessionModel -> ( SessionModel, Cmd Msg )
+updateViewMsg viewMsg session =
+    case viewMsg of
+        View.DragStart chunkId side lineNum shiftKey ->
+            let
+                ( nextSession, shouldFocus ) =
+                    Session.startDrag chunkId side lineNum shiftKey session
+            in
+            ( nextSession
+            , if shouldFocus then
+                focusActiveInput nextSession
+
+              else
+                Cmd.none
+            )
+
+        View.DragEnter chunkId side lineNum ->
+            ( Session.updateDrag chunkId side lineNum session, Cmd.none )
+
+        View.ToggleChunk chunkId ->
+            ( Session.toggleChunk chunkId session, Cmd.none )
+
+        View.OpenChunkComment chunkId ->
+            let
+                ( nextSession, shouldFocus ) =
+                    Session.openChunkNote chunkId session
+            in
+            ( nextSession
+            , if shouldFocus then
+                focusActiveInput nextSession
+
+              else
+                Cmd.none
+            )
+
+        View.UpdateComposerDraft textValue ->
+            ( Session.setComposerDraft textValue session, Cmd.none )
+
+        View.SubmitComposer ->
+            ( Session.submitComposer session, Cmd.none )
+
+        View.SubmitComposerAndSend ->
+            session |> Session.submitComposer |> startAgentTurn
+
+        View.CancelComposer ->
+            let
+                ( nextSession, maybeToken ) =
+                    Session.cancelComposer session
+            in
+            ( nextSession
+            , case maybeToken of
+                Just token ->
+                    Process.sleep 320 |> Task.perform (\_ -> ForSession (FinishCloseComposer token))
+
+                Nothing ->
+                    Cmd.none
+            )
+
+        View.ToggleThread threadId ->
+            ( Session.toggleThread threadId session, Cmd.none )
+
+        View.ToggleResolveThread threadId ->
+            ( Session.toggleResolveThread threadId session, Cmd.none )
+
+        View.UpdateReplyDraft threadId textValue ->
+            ( Session.updateReplyDraft threadId textValue session, Cmd.none )
+
+        View.SubmitReply threadId ->
+            ( Session.addReply threadId session, Cmd.none )
+
+        View.SubmitReplyAndSend threadId ->
+            session |> Session.addReply threadId |> startAgentTurn
+
+        View.AcceptProposal threadId msgId ->
+            case Session.acceptProposal threadId msgId session of
+                Ok ( nextSession, updatedChunk ) ->
+                    ( nextSession
+                    , requestHighlights (Codec.encodeHighlightJobs [ updatedChunk ])
+                    )
+
+                Err errMsg ->
+                    ( { session | error = Just errMsg }, Cmd.none )
+
+        View.StartRejectProposal threadId msgId ->
+            let
+                ( nextSession, shouldFocus ) =
+                    Session.startRejectProposal threadId msgId session
+            in
+            ( nextSession
+            , if shouldFocus then
+                focusActiveInput nextSession
+
+              else
+                Cmd.none
+            )
+
+        View.UpdateRejectReason textValue ->
+            ( Session.setRejectReason textValue session, Cmd.none )
+
+        View.SubmitRejectProposal ->
+            ( Session.submitRejectProposal session, Cmd.none )
+
+        View.SubmitRejectProposalAndSend ->
+            session |> Session.submitRejectProposal |> startAgentTurn
+
+        View.CancelRejectProposal ->
+            ( Session.cancelRejectProposal session, Cmd.none )
+
+        View.DismissProposal threadId msgId ->
+            ( Session.dismissProposal threadId msgId session, Cmd.none )
+
+        View.RequestProposalFix threadId msgId ->
+            ( Session.requestProposalFix threadId msgId session, Cmd.none )
+
+
 startAgentTurn : SessionModel -> ( SessionModel, Cmd Msg )
 startAgentTurn session =
-    let
-        turnPayload =
-            Prompt.buildTurnPayload session
-    in
-    if List.isEmpty turnPayload.threadIds || session.turnState /= Idle then
-        ( session, Cmd.none )
+    case Session.prepareTurn session of
+        Nothing ->
+            ( session, Cmd.none )
 
-    else
-        ( Session.markTurnSending turnPayload.pendingByThread session
-        , postAgentTurn turnPayload
-        )
-
-
-clearStorageCorrupt : SessionModel -> SessionModel
-clearStorageCorrupt session =
-    { session | storageCorrupt = False }
+        Just prepared ->
+            let
+                prompt =
+                    Prompt.formatTurnPrompt session prepared
+            in
+            ( Session.markTurnSending prepared session
+            , postAgentTurn prompt prepared.threadIds
+            )
 
 
 persistSession : SessionModel -> Cmd Msg
 persistSession session =
     saveState
         { sessionId = session.sessionId
-        , payload = Codec.encodePersistedState session
+        , payload = Codec.encodePersistedState (Session.toPersisted session)
         }
 
 
@@ -720,15 +576,15 @@ fetchInit =
         }
 
 
-postAgentTurn : Prompt.TurnPayload -> Cmd Msg
-postAgentTurn turnPayload =
+postAgentTurn : String -> List String -> Cmd Msg
+postAgentTurn prompt threadIds =
     Http.post
         { url = "/api/agent-turn"
         , body =
             Http.jsonBody
                 (Encode.object
-                    [ ( "prompt", Encode.string turnPayload.prompt )
-                    , ( "threadIds", Encode.list Encode.string turnPayload.threadIds )
+                    [ ( "prompt", Encode.string prompt )
+                    , ( "threadIds", Encode.list Encode.string threadIds )
                     ]
                 )
         , expect = Http.expectWhatever (ForSession << AgentTurnPosted)
@@ -761,31 +617,6 @@ postDiscard =
         }
 
 
-commitAndSend : (SessionModel -> ( SessionModel, Bool )) -> SessionModel -> ( SessionModel, Cmd Msg )
-commitAndSend commitFn session =
-    let
-        ( afterCommit, didCommit ) =
-            commitFn session
-
-        nextBase =
-            if didCommit then
-                clearStorageCorrupt afterCommit
-
-            else
-                afterCommit
-
-        ( finalSession, turnCmd ) =
-            startAgentTurn nextBase
-    in
-    ( finalSession
-    , if didCommit then
-        Cmd.batch [ persistSession nextBase, turnCmd ]
-
-      else
-        turnCmd
-    )
-
-
 httpErrorToString : Http.Error -> String
 httpErrorToString err =
     case err of
@@ -807,34 +638,6 @@ httpErrorToString err =
 
 
 -- VIEW
-
-
-viewHandlers : View.Handlers Msg
-viewHandlers =
-    { onDragStart = \cid side line shift -> ForSession (DragStart cid side line shift)
-    , onDragEnter = \cid side line -> ForSession (DragEnter cid side line)
-    , onToggleChunk = ForSession << ToggleChunk
-    , onOpenChunkComment = ForSession << OpenChunkComment
-    , onUpdateComposerDraft = ForSession << UpdateComposerDraft
-    , onSubmitComposer = ForSession SubmitComposer
-    , onSubmitComposerAndSend = ForSession SubmitComposerAndSend
-    , onCancelComposer = ForSession CancelComposer
-    , onToggleThread = ForSession << ToggleThread
-    , onToggleResolveThread = ForSession << ToggleResolveThread
-    , onUpdateReplyDraft = \tid val -> ForSession (UpdateReplyDraft tid val)
-    , onSubmitReply = ForSession << SubmitReply
-    , onSubmitReplyAndSend = ForSession << SubmitReplyAndSend
-    , onAcceptProposal = \tid mid -> ForSession (AcceptProposal tid mid)
-    , onStartRejectProposal = \tid mid -> ForSession (StartRejectProposal tid mid)
-    , onUpdateRejectReason = ForSession << UpdateRejectReason
-    , onSubmitRejectProposal = ForSession SubmitRejectProposal
-    , onSubmitRejectProposalAndSend = ForSession SubmitRejectProposalAndSend
-    , onCancelRejectProposal = ForSession CancelRejectProposal
-    , onDismissProposal = \tid mid -> ForSession (DismissProposal tid mid)
-    , onRequestProposalFix = \tid mid -> ForSession (RequestProposalFix tid mid)
-    , onToggleTheme = ToggleTheme
-    , onDismissError = ForSession DismissError
-    }
 
 
 view : Model -> Browser.Document Msg
@@ -982,7 +785,10 @@ view model =
                         ]
                     , View.viewBanners (ForSession DismissError) session
                     , main_ [ class "content" ]
-                        (List.indexedMap (View.viewChunk viewHandlers session) session.chunks)
+                        (List.indexedMap
+                            (\idx chunk -> Html.map (ForSession << FromView) (View.viewChunk session idx chunk))
+                            session.chunks
+                        )
                     ]
                 ]
             }

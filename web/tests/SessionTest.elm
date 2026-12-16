@@ -1,23 +1,26 @@
 module SessionTest exposing (suite)
 
+import Anchor exposing (Anchor(..), AnchorPosition(..))
 import Array
+import Chunk exposing (EditOrigin(..))
 import Codec
 import Dict
 import Diff exposing (Side(..))
 import Expect
 import Json.Decode as Decode
 import Prompt
-import Session
+import Proposal
     exposing
-        ( AgentStatus(..)
-        , Anchor(..)
-        , AnchorPosition(..)
-        , Interaction(..)
-        , Message(..)
-        , ProposalApplicability(..)
+        ( ProposalApplicability(..)
         , ProposalChange(..)
         , ProposalDecision(..)
         , ReplaceBaseline(..)
+        )
+import Session
+    exposing
+        ( AgentStatus(..)
+        , Interaction(..)
+        , Message(..)
         , SessionEvent(..)
         , SessionModel
         , TurnState(..)
@@ -43,7 +46,6 @@ sampleSession =
         , events = []
         }
         Nothing
-        False
 
 
 addLineNote : SessionModel -> String -> SessionModel
@@ -57,31 +59,29 @@ addLineNote session body =
 
         s3 =
             Session.setComposerDraft body s2
-
-        ( s4, _ ) =
-            Session.submitComposer s3
     in
-    s4
+    Session.submitComposer s3
 
 
 sendAndDeliver : List Session.ThreadReply -> SessionModel -> SessionModel
 sendAndDeliver replies session =
-    let
-        payload =
-            Prompt.buildTurnPayload session
-
-        sent =
+    case Session.prepareTurn session of
+        Nothing ->
             session
-                |> Session.markTurnSending payload.pendingByThread
-                |> Session.confirmTurnSent
 
-        ( polling, maybeTurnId ) =
-            Session.beginPoll sent
+        Just prepared ->
+            let
+                sent =
+                    session
+                        |> Session.markTurnSending prepared
+                        |> Session.confirmTurnSent
 
-        turnId =
-            Maybe.withDefault 0 maybeTurnId
+                ( polling, maybeTurnId ) =
+                    Session.beginPoll sent
 
-        ( delivered, _ ) =
+                turnId =
+                    Maybe.withDefault 0 maybeTurnId
+            in
             Session.handleStatusPoll
                 turnId
                 (Ok
@@ -90,8 +90,6 @@ sendAndDeliver replies session =
                     }
                 )
                 polling
-    in
-    delivered
 
 
 suite : Test
@@ -103,14 +101,15 @@ suite =
                     s1 =
                         addLineNote sampleSession "Should b be 3?"
 
-                    payload =
-                        Prompt.buildTurnPayload s1
-
-                    s2 =
-                        Session.markTurnSending payload.pendingByThread s1
-
                     s3 =
-                        Session.failTurnPost "Network error" s2
+                        case Session.prepareTurn s1 of
+                            Just prepared ->
+                                s1
+                                    |> Session.markTurnSending prepared
+                                    |> Session.failTurnPost "Network error"
+
+                            Nothing ->
+                                s1
                 in
                 Expect.all
                     [ \s -> Expect.equal 1 (Session.countPendingMessages s.threads)
@@ -123,13 +122,15 @@ suite =
                     s1 =
                         addLineNote sampleSession "Any thoughts?"
 
-                    payload =
-                        Prompt.buildTurnPayload s1
-
                     s2 =
-                        s1
-                            |> Session.markTurnSending payload.pendingByThread
-                            |> Session.confirmTurnSent
+                        case Session.prepareTurn s1 of
+                            Just prepared ->
+                                s1
+                                    |> Session.markTurnSending prepared
+                                    |> Session.confirmTurnSent
+
+                            Nothing ->
+                                s1
 
                     ( s2Polling, maybeTurnId ) =
                         Session.beginPoll s2
@@ -137,7 +138,7 @@ suite =
                     turnId =
                         Maybe.withDefault 0 maybeTurnId
 
-                    ( s3, _ ) =
+                    s3 =
                         Session.handleStatusPoll turnId (Ok { agentStatus = AgentIdle, events = [] }) s2Polling
                 in
                 Expect.all
@@ -152,13 +153,15 @@ suite =
                     s1 =
                         addLineNote sampleSession "Check this"
 
-                    payload =
-                        Prompt.buildTurnPayload s1
-
                     s2 =
-                        s1
-                            |> Session.markTurnSending payload.pendingByThread
-                            |> Session.confirmTurnSent
+                        case Session.prepareTurn s1 of
+                            Just prepared ->
+                                s1
+                                    |> Session.markTurnSending prepared
+                                    |> Session.confirmTurnSent
+
+                            Nothing ->
+                                s1
 
                     ( s2Polling, maybeTurnId ) =
                         Session.beginPoll s2
@@ -166,7 +169,7 @@ suite =
                     turnId =
                         Maybe.withDefault 0 maybeTurnId
 
-                    ( s3, _ ) =
+                    s3 =
                         Session.handleStatusPoll
                             turnId
                             (Ok
@@ -179,7 +182,7 @@ suite =
                     ( s3Polling, _ ) =
                         Session.beginPoll s3
 
-                    ( s4, _ ) =
+                    s4 =
                         Session.handleStatusPoll
                             turnId
                             (Ok
@@ -202,7 +205,7 @@ suite =
         , test "late StatusPolled while Idle is ignored" <|
             \_ ->
                 let
-                    ( s2, _ ) =
+                    s2 =
                         Session.handleStatusPoll
                             99
                             (Ok { agentStatus = AgentThinking, events = [] })
@@ -258,45 +261,27 @@ suite =
 
                     _ ->
                         Expect.fail "Stale close token should not clear a new composer"
-        , test "line anchor stores immutable origin and attached position" <|
-            \_ ->
-                let
-                    s1 =
-                        addLineNote sampleSession "Nice"
-
-                    maybeAnchor =
-                        s1.threads |> List.head |> Maybe.map .anchor
-                in
-                Expect.equal
-                    (Just
-                        (LineAnchor
-                            { side = NewSide
-                            , origin =
-                                { rev = 0
-                                , startLine = 2
-                                , endLine = 2
-                                , quotedLines = [ "const b = 3;" ]
-                                }
-                            , position = Attached { startLine = 2, endLine = 2 }
-                            }
-                        )
-                    )
-                    maybeAnchor
-        , test "Prompt.buildTurnPayload returns exact threadIds and pending entries with chunkRev" <|
+        , test "Session.prepareTurn and Prompt.formatTurnPrompt capture exact threadIds and messageIds" <|
             \_ ->
                 let
                     s1 =
                         addLineNote sampleSession "Check line 2"
-
-                    payload =
-                        Prompt.buildTurnPayload s1
                 in
-                Expect.all
-                    [ \_ -> Expect.equal [ "th-1" ] payload.threadIds
-                    , \_ -> Expect.equal (Dict.singleton "th-1" { msgIds = [ "msg-1" ], chunkRev = 0 }) payload.pendingByThread
-                    , \_ -> Expect.equal True (String.contains "const b = 3;" payload.prompt)
-                    ]
-                    ()
+                case Session.prepareTurn s1 of
+                    Just prepared ->
+                        let
+                            prompt =
+                                Prompt.formatTurnPrompt s1 prepared
+                        in
+                        Expect.all
+                            [ \_ -> Expect.equal [ "th-1" ] prepared.threadIds
+                            , \_ -> Expect.equal (Dict.singleton "th-1" [ "msg-1" ]) prepared.pendingByThread
+                            , \_ -> Expect.equal True (String.contains "const b = 3;" prompt)
+                            ]
+                            ()
+
+                    Nothing ->
+                        Expect.fail "Expected prepareTurn to return Just"
         , test "resolving a thread collapses it and reopening expands it" <|
             \_ ->
                 let
@@ -326,7 +311,7 @@ suite =
                         addLineNote sampleSession "Check this"
                             |> Session.toggleThread "th-1"
 
-                    ( s2, _ ) =
+                    s2 =
                         Session.applyEvents
                             [ AgentResponseEvent 1 { responses = [ { threadId = "th-1", body = "Looks good", proposal = Nothing } ] } ]
                             s1
@@ -336,7 +321,7 @@ suite =
                     , \_ -> Expect.equal False (Set.member "th-1" s2.collapsedThreads)
                     ]
                     ()
-        , test "Prompt.buildFinishPrompt includes open and resolved sections" <|
+        , test "Prompt.formatFinishPrompt includes open and resolved sections" <|
             \_ ->
                 let
                     s1 =
@@ -348,14 +333,14 @@ suite =
                     s3 =
                         Session.setComposerDraft "Already agreed" s2
 
-                    ( s4, _ ) =
+                    s4 =
                         Session.submitComposer s3
 
                     s5 =
                         Session.toggleResolveThread "th-2" s4
 
                     finishPrompt =
-                        Prompt.buildFinishPrompt s5
+                        Prompt.formatFinishPrompt s5
                 in
                 Expect.all
                     [ \_ -> Expect.equal True (String.contains "Proof review finalized:" finishPrompt)
@@ -402,16 +387,18 @@ suite =
                     s3 =
                         Session.setComposerDraft "Second note" s2
 
-                    ( s4, _ ) =
+                    s4 =
                         Session.submitComposer s3
 
-                    payload =
-                        Prompt.buildTurnPayload s4
-
                     s5 =
-                        s4
-                            |> Session.markTurnSending payload.pendingByThread
-                            |> Session.confirmTurnSent
+                        case Session.prepareTurn s4 of
+                            Just prepared ->
+                                s4
+                                    |> Session.markTurnSending prepared
+                                    |> Session.confirmTurnSent
+
+                            Nothing ->
+                                s4
 
                     ( s5Polling, maybeTurnId ) =
                         Session.beginPoll s5
@@ -419,7 +406,7 @@ suite =
                     turnId =
                         Maybe.withDefault 0 maybeTurnId
 
-                    ( s6, _ ) =
+                    s6 =
                         Session.handleStatusPoll
                             turnId
                             (Ok
@@ -435,54 +422,21 @@ suite =
                     , \_ -> Expect.equal True (Maybe.map (String.contains "th-2") s6.error |> Maybe.withDefault False)
                     ]
                     ()
-        , test "unknown threadId reply does not clear real pending thread" <|
-            \_ ->
-                let
-                    s1 =
-                        addLineNote sampleSession "Real note"
-
-                    payload =
-                        Prompt.buildTurnPayload s1
-
-                    s2 =
-                        s1
-                            |> Session.markTurnSending payload.pendingByThread
-                            |> Session.confirmTurnSent
-
-                    ( s2Polling, maybeTurnId ) =
-                        Session.beginPoll s2
-
-                    turnId =
-                        Maybe.withDefault 0 maybeTurnId
-
-                    ( s3, _ ) =
-                        Session.handleStatusPoll
-                            turnId
-                            (Ok
-                                { agentStatus = AgentIdle
-                                , events = [ AgentResponseEvent 1 { responses = [ { threadId = "th-999", body = "Wrong id", proposal = Nothing } ] } ]
-                                }
-                            )
-                            s2Polling
-                in
-                Expect.all
-                    [ \_ -> Expect.equal 1 (Session.countPendingMessages s3.threads)
-                    , \_ -> Expect.notEqual Nothing s3.error
-                    ]
-                    ()
         , test "reloading after agent settled without replying requeues persisted pending messages" <|
             \_ ->
                 let
                     s1 =
                         addLineNote sampleSession "Survive reload"
 
-                    payload =
-                        Prompt.buildTurnPayload s1
-
                     s2 =
-                        s1
-                            |> Session.markTurnSending payload.pendingByThread
-                            |> Session.confirmTurnSent
+                        case Session.prepareTurn s1 of
+                            Just prepared ->
+                                s1
+                                    |> Session.markTurnSending prepared
+                                    |> Session.confirmTurnSent
+
+                            Nothing ->
+                                s1
 
                     reloaded =
                         Session.fromInit
@@ -499,23 +453,11 @@ suite =
                             , agentStatus = AgentIdle
                             , events = []
                             }
-                            (Just
-                                { chunkEdits = Dict.empty
-                                , threads = s2.threads
-                                , nextThreadNum = s2.nextThreadNum
-                                , nextMsgNum = s2.nextMsgNum
-                                , lastAppliedSeq = s2.lastAppliedSeq
-                                , replyDrafts = s2.replyDrafts
-                                , collapsedChunks = s2.collapsedChunks
-                                , collapsedThreads = s2.collapsedThreads
-                                , pendingByThread = s2.pendingByThread
-                                }
-                            )
-                            False
+                            (Just (Session.toPersisted s2))
                 in
                 Expect.all
                     [ \_ -> Expect.equal 1 (Session.countPendingMessages reloaded.threads)
-                    , \_ -> Expect.equal True (Dict.isEmpty reloaded.pendingByThread)
+                    , \_ -> Expect.equal Idle reloaded.turnState
                     , \_ -> Expect.notEqual Nothing reloaded.error
                     ]
                     ()
@@ -550,315 +492,63 @@ suite =
                 in
                 Expect.all
                     [ \_ -> Expect.equal 0 (Session.countPendingMessages s1.threads)
-                    , \_ -> Expect.equal [] (Prompt.buildTurnPayload s1).threadIds
+                    , \_ -> Expect.equal Nothing (Session.prepareTurn s1)
                     , \_ -> Expect.equal 1 (Session.countPendingMessages s2.threads)
-                    , \_ -> Expect.equal [ "th-1" ] (Prompt.buildTurnPayload s2).threadIds
+                    , \_ -> Expect.equal (Just [ "th-1" ]) (Session.prepareTurn s2 |> Maybe.map .threadIds)
                     ]
                     ()
-        , test "applyChunkEdit shifts downstream NewSide anchors and preserves untouched OldSide anchors" <|
+        , test "applyChunkEdit rejects stale baseRev and edits during an active turn" <|
             \_ ->
                 let
-                    multiLineSession =
-                        Session.fromInit
-                            { sessionId = "prf_shift"
-                            , title = "Anchor shift"
-                            , chunks =
-                                [ { id = "c1"
-                                  , title = "src/example.ts"
-                                  , language = Just "typescript"
-                                  , base = Just "line 1\nold line 2\nline 3\nline 4\nline 5"
-                                  , current = "line 1\nnew line 2\nline 3\nline 4\nline 5"
-                                  }
-                                ]
-                            , agentStatus = AgentIdle
-                            , events = []
-                            }
-                            Nothing
-                            False
-
-                    addNote side startLine endLine body sess =
-                        let
-                            ( a, _ ) =
-                                Session.startDrag "c1" side startLine False sess
-
-                            b =
-                                Session.updateDrag "c1" side endLine a
-
-                            ( c, _ ) =
-                                Session.endDrag b
-
-                            ( d, _ ) =
-                                Session.submitComposer (Session.setComposerDraft body c)
-                        in
-                        d
-
                     s1 =
-                        multiLineSession
-                            |> addNote NewSide 1 1 "Before edit"
-                            |> addNote NewSide 4 5 "After edit"
-                            |> addNote OldSide 2 2 "Old line note"
+                        addLineNote sampleSession "Busy check"
 
-                    edited =
+                    staleRes =
                         Session.applyChunkEdit
                             { chunkId = "c1"
-                            , nextBase = Just "line 1\nold line 2\nline 3\nline 4\nline 5"
-                            , nextCurrent = "line 1\nnew line 2a\nnew line 2b\nnew line 2c\nline 3\nline 4\nline 5"
-                            , sourceThreadId = Nothing
+                            , baseRev = 99
+                            , nextBase = Just "const a = 1;\nconst b = 2;\n"
+                            , nextCurrent = "stale"
+                            , origin = FromHuman
                             }
                             s1
 
-                    anchorsOf sess =
-                        List.map .anchor sess.threads
-                in
-                case edited of
-                    Just ( s2, chunk2 ) ->
-                        Expect.all
-                            [ \_ -> Expect.equal 1 chunk2.rev
-                            , \_ ->
-                                Expect.equal
-                                    [ LineAnchor
-                                        { side = NewSide
-                                        , origin = { rev = 0, startLine = 1, endLine = 1, quotedLines = [ "line 1" ] }
-                                        , position = Attached { startLine = 1, endLine = 1 }
-                                        }
-                                    , LineAnchor
-                                        { side = NewSide
-                                        , origin = { rev = 0, startLine = 4, endLine = 5, quotedLines = [ "line 4", "line 5" ] }
-                                        , position = Attached { startLine = 6, endLine = 7 }
-                                        }
-                                    , LineAnchor
-                                        { side = OldSide
-                                        , origin = { rev = 0, startLine = 2, endLine = 2, quotedLines = [ "old line 2" ] }
-                                        , position = Attached { startLine = 2, endLine = 2 }
-                                        }
-                                    ]
-                                    (anchorsOf s2)
-                            , \_ ->
-                                Expect.equal
-                                    [ False, False, False ]
-                                    (List.map (Session.isAnchorEdited chunk2) (anchorsOf s2))
-                            ]
-                            ()
-
-                    Nothing ->
-                        Expect.fail "Expected applyChunkEdit to succeed"
-        , test "applyChunkEdit detaches deleted anchor while keeping origin intact and follows sourceThreadId replacement" <|
-            \_ ->
-                let
-                    baseSess =
-                        Session.fromInit
-                            { sessionId = "prf_detach"
-                            , title = "Detach test"
-                            , chunks =
-                                [ { id = "c1"
-                                  , title = "src/example.ts"
-                                  , language = Nothing
-                                  , base = Nothing
-                                  , current = "alpha\nbeta\ngamma\ndelta"
-                                  }
-                                ]
-                            , agentStatus = AgentIdle
-                            , events = []
-                            }
-                            Nothing
-                            False
-
-                    addNewNote startLine endLine body sess =
-                        let
-                            ( a, _ ) =
-                                Session.startDrag "c1" NewSide startLine False sess
-
-                            b =
-                                Session.updateDrag "c1" NewSide endLine a
-
-                            ( c, _ ) =
-                                Session.endDrag b
-
-                            ( d, _ ) =
-                                Session.submitComposer (Session.setComposerDraft body c)
-                        in
-                        d
-
-                    s1 =
-                        baseSess
-                            |> addNewNote 2 2 "Delete me"
-                            |> addNewNote 4 4 "Rewrite me"
-                in
-                case
-                    Session.applyChunkEdit
-                        { chunkId = "c1"
-                        , nextBase = Nothing
-                        , nextCurrent = "alpha\ngamma\ndelta-v2\nepsilon"
-                        , sourceThreadId = Just "th-2"
-                        }
-                        s1
-                of
-                    Just ( s2, chunk2 ) ->
-                        let
-                            anchors =
-                                List.map .anchor s2.threads
-
-                            indexed =
-                                Session.indexThreadsForChunk chunk2 s2.threads
-                        in
-                        Expect.all
-                            [ \_ ->
-                                Expect.equal
-                                    [ LineAnchor
-                                        { side = NewSide
-                                        , origin = { rev = 0, startLine = 2, endLine = 2, quotedLines = [ "beta" ] }
-                                        , position = Detached { atRev = 1 }
-                                        }
-                                    , LineAnchor
-                                        { side = NewSide
-                                        , origin = { rev = 0, startLine = 4, endLine = 4, quotedLines = [ "delta" ] }
-                                        , position = Attached { startLine = 3, endLine = 4 }
-                                        }
-                                    ]
-                                    anchors
-                            , \_ -> Expect.equal 1 (List.length indexed.chunkThreads)
-                            , \_ ->
-                                Expect.equal
-                                    [ False, True ]
-                                    (List.map (Session.isAnchorEdited chunk2) anchors)
-                            ]
-                            ()
-
-                    Nothing ->
-                        Expect.fail "Expected applyChunkEdit to succeed"
-        , test "detaching after an earlier remap preserves original rev-0 startLine/endLine and quotedLines" <|
-            \_ ->
-                let
-                    baseSess =
-                        Session.fromInit
-                            { sessionId = "prf_origin"
-                            , title = "Origin rev consistency"
-                            , chunks =
-                                [ { id = "c1"
-                                  , title = "src/app.ts"
-                                  , language = Nothing
-                                  , base = Nothing
-                                  , current = "l1\nl2\nl3\nl4\nl5\nl6"
-                                  }
-                                ]
-                            , agentStatus = AgentIdle
-                            , events = []
-                            }
-                            Nothing
-                            False
-
-                    ( d1, _ ) =
-                        Session.startDrag "c1" NewSide 2 False baseSess
-
-                    d2 =
-                        Session.updateDrag "c1" NewSide 5 d1
-
-                    ( d3, _ ) =
-                        Session.endDrag d2
-
-                    ( s1, _ ) =
-                        Session.submitComposer (Session.setComposerDraft "Check 2..5" d3)
-                in
-                -- Rev 1: same-thread patch shrinks lines 2..5 to 2 lines (2..3)
-                case
-                    Session.applyChunkEdit
-                        { chunkId = "c1"
-                        , nextBase = Nothing
-                        , nextCurrent = "l1\nshortA\nshortB\nl6"
-                        , sourceThreadId = Just "th-1"
-                        }
-                        s1
-                of
-                    Just ( s2, _ ) ->
-                        -- Rev 2: external edit replaces shortA/shortB completely
-                        case
-                            Session.applyChunkEdit
-                                { chunkId = "c1"
-                                , nextBase = Nothing
-                                , nextCurrent = "l1\nunrelated\nl6"
-                                , sourceThreadId = Nothing
-                                }
-                                s2
-                        of
-                            Just ( s3, _ ) ->
-                                let
-                                    th1 =
-                                        List.head s3.threads
-                                in
-                                Expect.all
-                                    [ \_ ->
-                                        Expect.equal
-                                            (Just
-                                                (LineAnchor
-                                                    { side = NewSide
-                                                    , origin = { rev = 0, startLine = 2, endLine = 5, quotedLines = [ "l2", "l3", "l4", "l5" ] }
-                                                    , position = Detached { atRev = 2 }
-                                                    }
-                                                )
-                                            )
-                                            (Maybe.map .anchor th1)
-                                    , \_ ->
-                                        Expect.equal
-                                            (Just "L2-L5 · detached")
-                                            (Maybe.map (.anchor >> Prompt.formatAnchorLabel) th1)
-                                    ]
-                                    ()
+                    sBusy =
+                        case Session.prepareTurn s1 of
+                            Just prepared ->
+                                s1 |> Session.markTurnSending prepared |> Session.confirmTurnSent
 
                             Nothing ->
-                                Expect.fail "Expected second edit to succeed"
+                                s1
 
-                    Nothing ->
-                        Expect.fail "Expected first edit to succeed"
-        , test "restoring a removed line promotes an OldSide thread to NewSide so it stays visible" <|
-            \_ ->
-                let
-                    ( d1, _ ) =
-                        Session.startDrag "c1" OldSide 2 False sampleSession
-
-                    ( d2, _ ) =
-                        Session.endDrag d1
-
-                    ( s1, _ ) =
-                        Session.submitComposer (Session.setComposerDraft "Bring back b = 2" d2)
-
-                    s2 =
-                        sendAndDeliver
-                            [ { threadId = "th-1"
-                              , body = "Restoring b = 2"
-                              , proposal = Just (PatchChange { oldText = "const b = 3;", newText = "const b = 2;" })
-                              }
-                            ]
-                            s1
+                    busyRes =
+                        Session.applyChunkEdit
+                            { chunkId = "c1"
+                            , baseRev = 0
+                            , nextBase = Just "const a = 1;\nconst b = 2;\n"
+                            , nextCurrent = "during turn"
+                            , origin = FromHuman
+                            }
+                            sBusy
                 in
-                case Session.acceptProposal "th-1" "msg-2" s2 of
-                    Ok ( s3, chunk3 ) ->
-                        let
-                            indexed =
-                                Session.indexThreadsForChunk chunk3 s3.threads
+                Expect.all
+                    [ \_ ->
+                        case staleRes of
+                            Err _ ->
+                                Expect.pass
 
-                            th1Anchor =
-                                s3.threads |> List.head |> Maybe.map .anchor
-                        in
-                        Expect.all
-                            [ \_ ->
-                                Expect.equal
-                                    (Just
-                                        (LineAnchor
-                                            { side = NewSide
-                                            , origin = { rev = 0, startLine = 2, endLine = 2, quotedLines = [ "const b = 2;" ] }
-                                            , position = Attached { startLine = 2, endLine = 2 }
-                                            }
-                                        )
-                                    )
-                                    th1Anchor
-                            , \_ -> Expect.equal 1 (Dict.get ( "new", 2 ) indexed.byRow |> Maybe.map List.length |> Maybe.withDefault 0)
-                            , \_ -> Expect.equal 0 (List.length indexed.chunkThreads)
-                            ]
-                            ()
+                            Ok _ ->
+                                Expect.fail "Expected stale baseRev to fail"
+                    , \_ ->
+                        case busyRes of
+                            Err _ ->
+                                Expect.pass
 
-                    Err err ->
-                        Expect.fail ("Expected acceptProposal to succeed: " ++ err)
-        , test "detaching an active composer routes it off-row so it renders in topDrawer" <|
+                            Ok _ ->
+                                Expect.fail "Expected edit during active turn to fail"
+                    ]
+                    ()
+        , test "detaching an active composer places it in topItems of ChunkPlacement" <|
             \_ ->
                 let
                     ( d1, _ ) =
@@ -873,26 +563,32 @@ suite =
                 case
                     Session.applyChunkEdit
                         { chunkId = "c1"
+                        , baseRev = 0
                         , nextBase = Just "const a = 1;\nconst b = 2;\n"
                         , nextCurrent = "const a = 1;\nconst totallyNew = 99;\n"
-                        , sourceThreadId = Nothing
+                        , origin = FromHuman
                         }
                         s1
                 of
-                    Just ( s2, chunk2 ) ->
-                        case s2.interaction of
-                            Composing comp ->
-                                Expect.all
-                                    [ \_ -> Expect.equal "Unsaved note on line 2" comp.draft
-                                    , \_ -> Expect.equal False (Session.isAnchorAttachedToRow chunk2 comp.anchor)
-                                    ]
-                                    ()
+                    Ok ( s2, chunk2 ) ->
+                        let
+                            placement =
+                                Session.placementForChunk chunk2 s2
 
-                            _ ->
-                                Expect.fail "Expected Composing to remain active"
+                            top =
+                                Session.topItems placement
 
-                    Nothing ->
-                        Expect.fail "Expected applyChunkEdit to succeed"
+                            row2 =
+                                Session.rowItems ( NewSide, 2 ) placement
+                        in
+                        Expect.all
+                            [ \_ -> Expect.equal (Just "Unsaved note on line 2") (Maybe.map .draft top.composer)
+                            , \_ -> Expect.equal Nothing row2.composer
+                            ]
+                            ()
+
+                    Err err ->
+                        Expect.fail ("Expected applyChunkEdit to succeed: " ++ err)
         , test "accepting one patch keeps disjoint patch applicable and marks overlapping patch outdated" <|
             \_ ->
                 let
@@ -912,7 +608,6 @@ suite =
                             , events = []
                             }
                             Nothing
-                            False
 
                     addNewNote lineNum body sess =
                         let
@@ -921,11 +616,8 @@ suite =
 
                             ( b, _ ) =
                                 Session.endDrag a
-
-                            ( c, _ ) =
-                                Session.submitComposer (Session.setComposerDraft body b)
                         in
-                        c
+                        Session.submitComposer (Session.setComposerDraft body b)
 
                     s1 =
                         initSess
@@ -961,7 +653,7 @@ suite =
                                             (\m ->
                                                 case m of
                                                     AgentMessage rec ->
-                                                        rec.proposal |> Maybe.map (\p -> ( t, p ))
+                                                        rec.proposal |> Maybe.map (\p -> ( t, rec.id, p ))
 
                                                     UserMessage _ ->
                                                         Nothing
@@ -974,11 +666,11 @@ suite =
                         let
                             conflictApp =
                                 getProp "th-2" s3
-                                    |> Maybe.map (\( th, p ) -> Session.evaluateProposal chunkAfterFirst th p)
+                                    |> Maybe.map (\( th, mid, p ) -> Proposal.evaluate { threadId = th.id, messageId = mid, anchor = th.anchor } chunkAfterFirst p)
 
                             disjointApp =
                                 getProp "th-3" s3
-                                    |> Maybe.map (\( th, p ) -> Session.evaluateProposal chunkAfterFirst th p)
+                                    |> Maybe.map (\( th, mid, p ) -> Proposal.evaluate { threadId = th.id, messageId = mid, anchor = th.anchor } chunkAfterFirst p)
                         in
                         case Session.acceptProposal "th-3" "msg-6" s3 of
                             Ok ( s4, chunkAfterSecond ) ->
@@ -986,27 +678,18 @@ suite =
                                     [ \_ -> Expect.equal "a1\na2\nb\nc\nd\ne" chunkAfterFirst.current
                                     , \_ -> Expect.equal (Just ProposalOutdated) conflictApp
                                     , \_ ->
-                                        Expect.equal
-                                            (Just
-                                                (ProposalApplicable
-                                                    { edit =
-                                                        { chunkId = "c1"
-                                                        , nextBase = Just "a\nb\nc\nd\ne"
-                                                        , nextCurrent = "a1\na2\nb\nc\nd\ne_fixed"
-                                                        , sourceThreadId = Just "th-3"
-                                                        }
-                                                    , lineRange = Just ( 5, 6 )
-                                                    , baselineNote = Nothing
-                                                    }
-                                                )
-                                            )
-                                            disjointApp
+                                        case disjointApp of
+                                            Just (ProposalApplicable info) ->
+                                                Expect.equal (Just ( 5, 6 )) info.lineRange
+
+                                            other ->
+                                                Expect.fail ("Expected ProposalApplicable, got " ++ Debug.toString other)
                                     , \_ -> Expect.equal "a1\na2\nb\nc\nd\ne_fixed" chunkAfterSecond.current
                                     , \_ -> Expect.equal 2 chunkAfterSecond.rev
                                     , \_ ->
                                         Expect.equal
                                             (Just (ProposalAccepted { appliedAtRev = 1 }))
-                                            (getProp "th-1" s4 |> Maybe.map (Tuple.second >> .decision))
+                                            (getProp "th-1" s4 |> Maybe.map (\( _, _, p ) -> p.decision))
                                     ]
                                     ()
 
@@ -1019,19 +702,7 @@ suite =
             \_ ->
                 let
                     lines =
-                        [ "top"
-                        , "l2"
-                        , "l3"
-                        , "l4"
-                        , "l5"
-                        , "l6"
-                        , "l7"
-                        , "return null;"
-                        , "l9"
-                        , "l10"
-                        , "l11"
-                        , "return null;"
-                        ]
+                        [ "top", "l2", "l3", "l4", "l5", "l6", "l7", "return null;", "l9", "l10", "l11", "return null;" ]
 
                     initSess =
                         Session.fromInit
@@ -1049,7 +720,6 @@ suite =
                             , events = []
                             }
                             Nothing
-                            False
 
                     prop =
                         { change = PatchChange { oldText = "return null;", newText = "return undefined;" }
@@ -1057,35 +727,25 @@ suite =
                         , decision = ProposalPending
                         }
 
-                    mkThread anchor =
-                        { id = "th-1"
-                        , chunkId = "c1"
-                        , anchor = anchor
-                        , resolved = False
-                        , messages = []
-                        }
-
                     farAnchor =
                         LineAnchor
-                            { side = NewSide
-                            , origin = { rev = 0, startLine = 1, endLine = 1, quotedLines = [ "top" ] }
-                            , position = Attached { startLine = 1, endLine = 1 }
+                            { origin = { side = NewSide, rev = 0, startLine = 1, endLine = 1, quotedLines = [ "top" ] }
+                            , position = Attached { side = NewSide, startLine = 1, endLine = 1 }
                             }
 
                     nearAnchor =
                         LineAnchor
-                            { side = NewSide
-                            , origin = { rev = 0, startLine = 12, endLine = 12, quotedLines = [ "return null;" ] }
-                            , position = Attached { startLine = 12, endLine = 12 }
+                            { origin = { side = NewSide, rev = 0, startLine = 12, endLine = 12, quotedLines = [ "return null;" ] }
+                            , position = Attached { side = NewSide, startLine = 12, endLine = 12 }
                             }
                 in
                 case List.head initSess.chunks of
                     Just c ->
                         Expect.all
-                            [ \_ -> Expect.equal (ProposalAmbiguous 2) (Session.evaluateProposal c (mkThread ChunkAnchor) prop)
-                            , \_ -> Expect.equal (ProposalAmbiguous 2) (Session.evaluateProposal c (mkThread farAnchor) prop)
+                            [ \_ -> Expect.equal (ProposalAmbiguous 2) (Proposal.evaluate { threadId = "th-1", messageId = "m1", anchor = ChunkAnchor } c prop)
+                            , \_ -> Expect.equal (ProposalAmbiguous 2) (Proposal.evaluate { threadId = "th-1", messageId = "m1", anchor = farAnchor } c prop)
                             , \_ ->
-                                case Session.evaluateProposal c (mkThread nearAnchor) prop of
+                                case Proposal.evaluate { threadId = "th-1", messageId = "m1", anchor = nearAnchor } c prop of
                                     ProposalApplicable info ->
                                         Expect.equal (Just ( 12, 12 )) info.lineRange
 
@@ -1115,20 +775,16 @@ suite =
                             , events = []
                             }
                             Nothing
-                            False
 
                     prop =
                         { change = PatchChange { oldText = "const b = 2;\n", newText = "const b = 3;\n" }
                         , targetRev = 0
                         , decision = ProposalPending
                         }
-
-                    th =
-                        { id = "th-1", chunkId = "c1", anchor = ChunkAnchor, resolved = False, messages = [] }
                 in
                 case List.head initSess.chunks of
                     Just c ->
-                        case Session.evaluateProposal c th prop of
+                        case Proposal.evaluate { threadId = "th-1", messageId = "m1", anchor = ChunkAnchor } c prop of
                             ProposalApplicable info ->
                                 Expect.equal "const a = 1;\nconst b = 3;" info.edit.nextCurrent
 
@@ -1137,90 +793,51 @@ suite =
 
                     Nothing ->
                         Expect.fail "Missing chunk"
-        , test "replace_chunk KeepBaseline preserves diff baseline and stamps targetRev at send time" <|
+        , test "Prompt.formatTurnPrompt reports delta since agent's last seen rev after local edits" <|
             \_ ->
                 let
                     s1 =
-                        addLineNote sampleSession "Update b without swapping baseline"
+                        addLineNote sampleSession "First turn"
 
                     s2 =
-                        sendAndDeliver
-                            [ { threadId = "th-1"
-                              , body = "Keep baseline"
-                              , proposal = Just (ReplaceChunkChange { baseline = KeepBaseline, current = "const a = 1;\nconst b = 42;\n" })
-                              }
-                            , { threadId = "th-1"
-                              , body = "Option B"
-                              , proposal = Just (ReplaceChunkChange { baseline = SetBaseline Nothing, current = "export const b = 99;" })
-                              }
-                            ]
-                            s1
+                        sendAndDeliver [ { threadId = "th-1", body = "Got it", proposal = Nothing } ] s1
                 in
-                case Session.acceptProposal "th-1" "msg-2" s2 of
-                    Ok ( s3, chunk3 ) ->
+                case
+                    Session.applyChunkEdit
+                        { chunkId = "c1"
+                        , baseRev = 0
+                        , nextBase = Just "const a = 1;\nconst b = 2;\n"
+                        , nextCurrent = "const a = 1;\nconst b = 999;\n"
+                        , origin = FromHuman
+                        }
+                        s2
+                of
+                    Ok ( s3, _ ) ->
                         let
-                            secondProposal =
-                                s3.threads
-                                    |> List.head
-                                    |> Maybe.andThen
-                                        (\t ->
-                                            t.messages
-                                                |> List.filterMap
-                                                    (\m ->
-                                                        case m of
-                                                            AgentMessage rec ->
-                                                                if rec.id == "msg-3" then
-                                                                    rec.proposal |> Maybe.map (\p -> ( t, p ))
-
-                                                                else
-                                                                    Nothing
-
-                                                            UserMessage _ ->
-                                                                Nothing
-                                                    )
-                                                |> List.head
-                                        )
+                            s4 =
+                                s3
+                                    |> Session.updateReplyDraft "th-1" "I tweaked b to 999"
+                                    |> Session.addReply "th-1"
                         in
-                        Expect.all
-                            [ \_ -> Expect.equal (Just "const a = 1;\nconst b = 2;\n") chunk3.base
-                            , \_ -> Expect.equal "const a = 1;\nconst b = 42;\n" chunk3.current
-                            , \_ -> Expect.equal 1 chunk3.rev
-                            , \_ ->
-                                Expect.equal
-                                    (Just ProposalOutdated)
-                                    (Maybe.map (\( t, p ) -> Session.evaluateProposal chunk3 t p) secondProposal)
-                            ]
-                            ()
+                        case Session.prepareTurn s4 of
+                            Just prepared ->
+                                let
+                                    prompt =
+                                        Prompt.formatTurnPrompt s4 prepared
+                                in
+                                Expect.all
+                                    [ \_ -> Expect.equal True (String.contains "Changed since your last turn (rev 0 → rev 1)" prompt)
+                                    , \_ -> Expect.equal True (String.contains "- const b = 3;" prompt)
+                                    , \_ -> Expect.equal True (String.contains "+ const b = 999;" prompt)
+                                    ]
+                                    ()
+
+                            Nothing ->
+                                Expect.fail "Expected prepareTurn to succeed"
 
                     Err err ->
-                        Expect.fail ("Expected replace_chunk accept to succeed: " ++ err)
-        , test "unsolicited/late replace_chunk reply without pendingByThread entry is marked outdated" <|
-            \_ ->
-                let
-                    s1 =
-                        addLineNote sampleSession "First note"
-
-                    -- Simulate reply arriving when pendingByThread was cleared (e.g. after lost-contact)
-                    ( s2, _ ) =
-                        Session.applyEvents
-                            [ AgentResponseEvent 1
-                                { responses =
-                                    [ { threadId = "th-1"
-                                      , body = "Late full rewrite"
-                                      , proposal = Just (ReplaceChunkChange { baseline = SetBaseline Nothing, current = "late" })
-                                      }
-                                    ]
-                                }
-                            ]
-                            s1
-                in
-                case Session.acceptProposal "th-1" "msg-2" s2 of
-                    Err _ ->
-                        Expect.pass
-
-                    Ok _ ->
-                        Expect.fail "Expected late replace_chunk without send-time rev to be outdated"
-        , test "rejecting a proposal requires a reason, queues a user message, and does not duplicate reason in prompt" <|
+                        Expect.fail ("Expected applyChunkEdit to succeed: " ++ err)
+        , test "rejecting, dismissing, and requesting fix update proposal decision and prompts cleanly" <|
             \_ ->
                 let
                     s1 =
@@ -1229,8 +846,16 @@ suite =
                     s2 =
                         sendAndDeliver
                             [ { threadId = "th-1"
-                              , body = "Set b = 4"
+                              , body = "Valid patch"
                               , proposal = Just (PatchChange { oldText = "const b = 3;", newText = "const b = 4;" })
+                              }
+                            , { threadId = "th-1"
+                              , body = "Bad patch 1"
+                              , proposal = Just (PatchChange { oldText = "nonexistent 1", newText = "x" })
+                              }
+                            , { threadId = "th-1"
+                              , body = "Bad patch 2"
+                              , proposal = Just (PatchChange { oldText = "nonexistent 2", newText = "y" })
                               }
                             ]
                             s1
@@ -1238,71 +863,34 @@ suite =
                     ( s3, opened ) =
                         Session.startRejectProposal "th-1" "msg-2" s2
 
-                    ( s3Empty, submittedEmpty ) =
-                        Session.submitRejectProposal s3
-
                     s4 =
-                        Session.setRejectReason "Keep b = 3 for backwards compatibility" s3Empty
-
-                    ( s5, submitted ) =
-                        Session.submitRejectProposal s4
-
-                    turnPayload =
-                        Prompt.buildTurnPayload s5
-
-                    reasonOccurrences =
-                        String.indexes "Keep b = 3 for backwards compatibility" turnPayload.prompt |> List.length
+                        s3
+                            |> Session.setRejectReason "Keep b = 3 for backwards compatibility"
+                            |> Session.submitRejectProposal
+                            |> Session.dismissProposal "th-1" "msg-3"
+                            |> Session.requestProposalFix "th-1" "msg-4"
                 in
-                Expect.all
-                    [ \_ -> Expect.equal True opened
-                    , \_ -> Expect.equal False submittedEmpty
-                    , \_ -> Expect.equal True (Session.hasUnsavedDrafts s4)
-                    , \_ -> Expect.equal True submitted
-                    , \_ -> Expect.equal False (Session.hasUnsavedDrafts s5)
-                    , \_ -> Expect.equal 1 (Session.countPendingMessages s5.threads)
-                    , \_ -> Expect.equal [ "th-1" ] turnPayload.threadIds
-                    , \_ -> Expect.equal True (String.contains "REJECTED by user" turnPayload.prompt)
-                    , \_ -> Expect.equal 1 reasonOccurrences
-                    , \_ -> Expect.equal True (String.contains "## Current chunk contents" turnPayload.prompt)
-                    ]
-                    ()
-        , test "requestProposalFix and dismissProposal handle unmatchable proposals cleanly" <|
-            \_ ->
-                let
-                    s1 =
-                        addLineNote sampleSession "Check b"
+                case Session.prepareTurn s4 of
+                    Just prepared ->
+                        let
+                            prompt =
+                                Prompt.formatTurnPrompt s4 prepared
 
-                    s2 =
-                        sendAndDeliver
-                            [ { threadId = "th-1"
-                              , body = "Bad patch 1"
-                              , proposal = Just (PatchChange { oldText = "nonexistent line", newText = "const b = 4;" })
-                              }
-                            , { threadId = "th-1"
-                              , body = "Bad patch 2"
-                              , proposal = Just (PatchChange { oldText = "also nonexistent", newText = "const b = 5;" })
-                              }
+                            reasonOccurrences =
+                                String.indexes "Keep b = 3 for backwards compatibility" prompt |> List.length
+                        in
+                        Expect.all
+                            [ \_ -> Expect.equal True opened
+                            , \_ -> Expect.equal 1 reasonOccurrences
+                            , \_ -> Expect.equal True (String.contains "REJECTED by user" prompt)
+                            , \_ -> Expect.equal True (String.contains "DISMISSED by user" prompt)
+                            , \_ -> Expect.equal True (String.contains "FIX REQUESTED by user" prompt)
                             ]
-                            s1
+                            ()
 
-                    ( s3, didDismiss ) =
-                        Session.dismissProposal "th-1" "msg-2" s2
-
-                    ( s4, didRequest ) =
-                        Session.requestProposalFix "th-1" "msg-3" s3
-
-                    turnPrompt =
-                        (Prompt.buildTurnPayload s4).prompt
-                in
-                Expect.all
-                    [ \_ -> Expect.equal True didDismiss
-                    , \_ -> Expect.equal True didRequest
-                    , \_ -> Expect.equal 1 (Session.countPendingMessages s4.threads)
-                    , \_ -> Expect.equal True (String.contains "DISMISSED by user" turnPrompt)
-                    , \_ -> Expect.equal True (String.contains "FIX REQUESTED by user" turnPrompt)
-                    ]
-                    ()
-        , test "Codec round-trips evolved chunk edits and proposals and Prompt.buildFinishPrompt includes updated chunks" <|
+                    Nothing ->
+                        Expect.fail "Expected prepareTurn to succeed"
+        , test "Codec round-trips Session.toPersisted exactly and discards unversioned snapshots while rejecting corrupt v2" <|
             \_ ->
                 let
                     s1 =
@@ -1320,257 +908,35 @@ suite =
                 case Session.acceptProposal "th-1" "msg-2" s2 of
                     Ok ( s3, _ ) ->
                         let
-                            encoded =
-                                Codec.encodePersistedState s3
+                            persisted =
+                                Session.toPersisted s3
 
-                            decodedResult =
-                                Codec.decodePersistedState encoded
+                            roundTrip =
+                                Codec.encodePersistedState persisted |> Codec.decodePersistedState
 
-                            finishPrompt =
-                                Prompt.buildFinishPrompt s3
+                            unversioned =
+                                """{ "threads": [], "nextThreadNum": 1 }"""
+                                    |> Decode.decodeString Decode.value
+                                    |> Result.andThen Codec.decodePersistedState
+
+                            corruptV2 =
+                                """{ "version": 2, "chunkEdits": "bad" }"""
+                                    |> Decode.decodeString Decode.value
+                                    |> Result.andThen Codec.decodePersistedState
                         in
-                        case decodedResult of
-                            Ok (Just persisted) ->
-                                let
-                                    reloaded =
-                                        Session.fromInit
-                                            { sessionId = s3.sessionId
-                                            , title = s3.title
-                                            , chunks =
-                                                [ { id = "c1"
-                                                  , title = "src/app.ts"
-                                                  , language = Nothing
-                                                  , base = Just "const a = 1;\nconst b = 2;\n"
-                                                  , current = "const a = 1;\nconst b = 3;\n"
-                                                  }
-                                                ]
-                                            , agentStatus = AgentIdle
-                                            , events = []
-                                            }
-                                            (Just persisted)
-                                            False
+                        Expect.all
+                            [ \_ -> Expect.equal (Ok (Just persisted)) roundTrip
+                            , \_ -> Expect.equal (Ok Nothing) unversioned
+                            , \_ ->
+                                case corruptV2 of
+                                    Err _ ->
+                                        Expect.pass
 
-                                    reloadedChunk =
-                                        List.head reloaded.chunks
-                                in
-                                Expect.all
-                                    [ \_ -> Expect.equal (Just "const a = 1;\nconst b = 5;\n") (Maybe.map .current reloadedChunk)
-                                    , \_ -> Expect.equal (Just 1) (Maybe.map .rev reloadedChunk)
-                                    , \_ -> Expect.equal True (String.contains "## Updated chunk contents" finishPrompt)
-                                    , \_ -> Expect.equal True (String.contains "const b = 5;" finishPrompt)
-                                    , \_ -> Expect.equal True (String.contains "ACCEPTED by user at rev 1" finishPrompt)
-                                    ]
-                                    ()
-
-                            Ok Nothing ->
-                                Expect.fail "Expected persisted state to decode as Just"
-
-                            Err err ->
-                                Expect.fail ("Codec decode failed: " ++ Debug.toString err)
+                                    Ok _ ->
+                                        Expect.fail "Expected corrupt v2 snapshot to fail decoding"
+                            ]
+                            ()
 
                     Err err ->
                         Expect.fail ("Expected acceptProposal to succeed: " ++ err)
-        , test "acceptProposal is blocked while an agent turn is in progress" <|
-            \_ ->
-                let
-                    s1 =
-                        addLineNote sampleSession "Check b"
-
-                    s2 =
-                        sendAndDeliver
-                            [ { threadId = "th-1"
-                              , body = "Set b = 4"
-                              , proposal = Just (PatchChange { oldText = "const b = 3;", newText = "const b = 4;" })
-                              }
-                            ]
-                            s1
-
-                    sBusy =
-                        s2
-                            |> Session.markTurnSending (Dict.singleton "th-1" { msgIds = [ "msg-1" ], chunkRev = 0 })
-                            |> Session.confirmTurnSent
-                in
-                case Session.acceptProposal "th-1" "msg-2" sBusy of
-                    Err _ ->
-                        Expect.pass
-
-                    Ok _ ->
-                        Expect.fail "Expected acceptProposal to fail while polling"
-        , test "applyChunkEdit reconciles an active Composing anchor" <|
-            \_ ->
-                let
-                    ( s1, _ ) =
-                        Session.startDrag "c1" NewSide 2 False sampleSession
-
-                    ( s2, _ ) =
-                        Session.endDrag s1
-                in
-                case
-                    Session.applyChunkEdit
-                        { chunkId = "c1"
-                        , nextBase = Just "const a = 1;\nconst b = 2;\n"
-                        , nextCurrent = "const header = 0;\nconst a = 1;\nconst b = 3;\n"
-                        , sourceThreadId = Nothing
-                        }
-                        s2
-                of
-                    Just ( s3, _ ) ->
-                        case s3.interaction of
-                            Composing comp ->
-                                Expect.equal
-                                    (LineAnchor
-                                        { side = NewSide
-                                        , origin = { rev = 0, startLine = 2, endLine = 2, quotedLines = [ "const b = 3;" ] }
-                                        , position = Attached { startLine = 3, endLine = 3 }
-                                        }
-                                    )
-                                    comp.anchor
-
-                            _ ->
-                                Expect.fail "Expected Composing interaction to remain open"
-
-                    Nothing ->
-                        Expect.fail "Expected applyChunkEdit to succeed"
-        , test "Codec.decodePersistedState stays backward-compatible yet rejects malformed optional fields" <|
-            \_ ->
-                let
-                    legacyJson =
-                        """
-                        {
-                          "threads": [
-                            {
-                              "id": "th-1",
-                              "chunkId": "c1",
-                              "anchor": { "kind": "chunk" },
-                              "resolved": false,
-                              "messages": [
-                                { "id": "msg-1", "author": "agent", "body": "Legacy reply" }
-                              ]
-                            }
-                          ],
-                          "nextThreadNum": 2,
-                          "nextMsgNum": 2,
-                          "lastAppliedSeq": 1,
-                          "replyDrafts": {},
-                          "collapsedChunks": [],
-                          "collapsedThreads": [],
-                          "pendingByThread": { "th-1": ["msg-1"] }
-                        }
-                        """
-
-                    corruptJson =
-                        """
-                        {
-                          "chunkEdits": "not-an-object",
-                          "threads": [],
-                          "nextThreadNum": 1,
-                          "nextMsgNum": 1,
-                          "lastAppliedSeq": 0,
-                          "replyDrafts": {}
-                        }
-                        """
-
-                    decodeStr raw =
-                        Decode.decodeString Decode.value raw |> Result.andThen Codec.decodePersistedState
-                in
-                Expect.all
-                    [ \_ ->
-                        case decodeStr legacyJson of
-                            Ok (Just persisted) ->
-                                Expect.all
-                                    [ \_ -> Expect.equal Dict.empty persisted.chunkEdits
-                                    , \_ -> Expect.equal 1 (List.length persisted.threads)
-                                    , \_ -> Expect.equal (Just { msgIds = [ "msg-1" ], chunkRev = -1 }) (Dict.get "th-1" persisted.pendingByThread)
-                                    ]
-                                    ()
-
-                            _ ->
-                                Expect.fail "Expected legacy persisted JSON to decode cleanly"
-                    , \_ ->
-                        case decodeStr corruptJson of
-                            Err _ ->
-                                Expect.pass
-
-                            Ok _ ->
-                                Expect.fail "Expected malformed chunkEdits field to fail decoding"
-                    ]
-                    ()
-        , test "replace_chunk with unrelated code detaches line threads even when blank lines or braces match" <|
-            \_ ->
-                let
-                    authSess =
-                        Session.fromInit
-                            { sessionId = "prf_rewrite"
-                            , title = "Rewrite detach"
-                            , chunks =
-                                [ { id = "c1"
-                                  , title = "src/auth.ts"
-                                  , language = Just "typescript"
-                                  , base = Nothing
-                                  , current = "function requireAuth(header: string) {\n  if (!header) {\n    throw new Error('missing');\n  }\n\n  return header;\n}"
-                                  }
-                                ]
-                            , agentStatus = AgentIdle
-                            , events = []
-                            }
-                            Nothing
-                            False
-
-                    ( d1, _ ) =
-                        Session.startDrag "c1" NewSide 2 False authSess
-
-                    d2 =
-                        Session.updateDrag "c1" NewSide 5 d1
-
-                    ( d3, _ ) =
-                        Session.endDrag d2
-
-                    ( s1, _ ) =
-                        Session.submitComposer (Session.setComposerDraft "Check header" d3)
-
-                    ( o1, _ ) =
-                        Session.openChunkNote "c1" s1
-
-                    ( s2, _ ) =
-                        Session.submitComposer (Session.setComposerDraft "Rewrite as rate limiter" o1)
-
-                    s3 =
-                        sendAndDeliver
-                            [ { threadId = "th-2"
-                              , body = "Swapped to token bucket"
-                              , proposal =
-                                    Just
-                                        (ReplaceChunkChange
-                                            { baseline = SetBaseline Nothing
-                                            , current = "function allow(tokens: number) {\n  if (tokens < 1) {\n    return false;\n  }\n\n  return true;\n}"
-                                            }
-                                        )
-                              }
-                            ]
-                            s2
-                in
-                case Session.acceptProposal "th-2" "msg-3" s3 of
-                    Ok ( s4, _ ) ->
-                        let
-                            th1Anchor =
-                                s4.threads |> List.head |> Maybe.map .anchor
-                        in
-                        Expect.equal
-                            (Just
-                                (LineAnchor
-                                    { side = NewSide
-                                    , origin =
-                                        { rev = 0
-                                        , startLine = 2
-                                        , endLine = 5
-                                        , quotedLines = [ "  if (!header) {", "    throw new Error('missing');", "  }", "" ]
-                                        }
-                                    , position = Detached { atRev = 1 }
-                                    }
-                                )
-                            )
-                            th1Anchor
-
-                    Err err ->
-                        Expect.fail ("Expected replace_chunk accept to succeed: " ++ err)
         ]

@@ -1,11 +1,14 @@
 module Diff exposing
-    ( DiffLine(..)
+    ( DiffHunk(..)
+    , DiffLine(..)
     , Side(..)
     , diffLines
+    , groupHunks
     , lineAnchor
     , lineText
     , newLineNum
     , newLines
+    , normalizeNewlines
     , oldLineNum
     , splitLines
     )
@@ -23,6 +26,21 @@ type DiffLine
     = Context Int Int String
     | Removed Int String
     | Added Int String
+
+
+type DiffHunk
+    = ContextHunk (List { oldLine : Int, newLine : Int, text : String })
+    | EditHunk
+        { removed : List { oldLine : Int, text : String }
+        , added : List { newLine : Int, text : String }
+        }
+
+
+normalizeNewlines : String -> String
+normalizeNewlines raw =
+    raw
+        |> String.replace "\u{000D}\n" "\n"
+        |> String.replace "\u{000D}" "\n"
 
 
 lineAnchor : DiffLine -> ( Side, Int )
@@ -81,9 +99,7 @@ splitLines : String -> Array String
 splitLines raw =
     let
         normalized =
-            raw
-                |> String.replace "\u{000D}\n" "\n"
-                |> String.replace "\u{000D}" "\n"
+            normalizeNewlines raw
     in
     if String.isEmpty normalized then
         Array.empty
@@ -458,3 +474,55 @@ groupRemovalsBeforeAdditions lines =
             List.foldl step ( [], [], [] ) lines
     in
     flush remEnd addEnd accEnd |> List.reverse
+
+
+{-| Group a flat diff into alternating runs of unchanged Context lines and
+contiguous Removed/Added edit hunks.
+-}
+groupHunks : List DiffLine -> List DiffHunk
+groupHunks lines =
+    let
+        flushContext ctxRev outRev =
+            if List.isEmpty ctxRev then
+                outRev
+
+            else
+                ContextHunk (List.reverse ctxRev) :: outRev
+
+        flushEdit remRev addRev outRev =
+            if List.isEmpty remRev && List.isEmpty addRev then
+                outRev
+
+            else
+                EditHunk { removed = List.reverse remRev, added = List.reverse addRev } :: outRev
+
+        step line state =
+            case line of
+                Context oldN newN txt ->
+                    { ctxRev = { oldLine = oldN, newLine = newN, text = txt } :: state.ctxRev
+                    , remRev = []
+                    , addRev = []
+                    , outRev = flushEdit state.remRev state.addRev state.outRev
+                    }
+
+                Removed oldN txt ->
+                    { ctxRev = []
+                    , remRev = { oldLine = oldN, text = txt } :: state.remRev
+                    , addRev = state.addRev
+                    , outRev = flushContext state.ctxRev state.outRev
+                    }
+
+                Added newN txt ->
+                    { ctxRev = []
+                    , remRev = state.remRev
+                    , addRev = { newLine = newN, text = txt } :: state.addRev
+                    , outRev = flushContext state.ctxRev state.outRev
+                    }
+
+        final =
+            List.foldl step { ctxRev = [], remRev = [], addRev = [], outRev = [] } lines
+    in
+    final.outRev
+        |> flushContext final.ctxRev
+        |> flushEdit final.remRev final.addRev
+        |> List.reverse

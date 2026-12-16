@@ -4,16 +4,67 @@ import {
   indentOnInput,
   syntaxHighlighting,
 } from "@codemirror/language";
-import { EditorState } from "@codemirror/state";
+import { EditorState, type Extension } from "@codemirror/state";
 import {
   EditorView,
+  gutter,
+  GutterMarker,
   highlightActiveLine,
   highlightActiveLineGutter,
-  lineNumbers,
 } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { commands, helix, pathRegister, type TypableCommand } from "codemirror-helix";
 import { resolveEditorLanguage } from "./helix-languages";
+
+class RelativeLineMarker extends GutterMarker {
+  readonly label: string;
+
+  constructor(label: string) {
+    super();
+    this.label = label;
+  }
+
+  eq(other: RelativeLineMarker): boolean {
+    return this.label === other.label;
+  }
+
+  toDOM(): Node {
+    return document.createTextNode(this.label);
+  }
+}
+
+function relativeLineNumbers(): Extension {
+  const formatLine = (state: EditorState, lineNo: number): string => {
+    const cursorLine = state.doc.lineAt(state.selection.main.head).number;
+    return String(lineNo === cursorLine ? lineNo : Math.abs(lineNo - cursorLine));
+  };
+
+  return gutter({
+    class: "cm-lineNumbers",
+    renderEmptyElements: false,
+    lineMarker(view, line) {
+      const lineNo = view.state.doc.lineAt(line.from).number;
+      return new RelativeLineMarker(formatLine(view.state, lineNo));
+    },
+    lineMarkerChange(update) {
+      if (!update.selectionSet && !update.docChanged) {
+        return false;
+      }
+      const prevLine = update.startState.doc.lineAt(update.startState.selection.main.head).number;
+      const nextLine = update.state.doc.lineAt(update.state.selection.main.head).number;
+      return prevLine !== nextLine || update.docChanged;
+    },
+    initialSpacer(view) {
+      return new RelativeLineMarker(String(Math.max(99, view.state.doc.lines)));
+    },
+    updateSpacer(spacer, update) {
+      const next = String(Math.max(99, update.view.state.doc.lines));
+      return spacer instanceof RelativeLineMarker && spacer.label === next
+        ? spacer
+        : new RelativeLineMarker(next);
+    },
+  });
+}
 
 const proofHighlightStyle = HighlightStyle.define([
   { tag: [tags.comment, tags.lineComment, tags.blockComment, tags.docComment], color: "var(--tok-comment)", fontStyle: "italic" },
@@ -409,7 +460,7 @@ class HelixEditorElement extends HTMLElement {
     const state = EditorState.create({
       doc: startDoc,
       extensions: [
-        lineNumbers(),
+        relativeLineNumbers(),
         highlightActiveLine(),
         highlightActiveLineGutter(),
         indentOnInput(),

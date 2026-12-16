@@ -1,0 +1,17 @@
+{
+  "name": "proof",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Interactive two-player code review tool for pi",
+  "type": "module",
+  "keywords": ["pi-package"],
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "pi": {
+    "extensions": [
+      "./extension/index.ts"
+    ]
+  }
+}

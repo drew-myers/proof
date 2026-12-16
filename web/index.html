@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>proof</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap"
+    />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <script src="/elm.js"></script>
+    <script>
+      const sessionId = new URLSearchParams(window.location.search).get("session");
+      let savedState = null;
+
+      if (sessionId) {
+        try {
+          const raw = window.localStorage.getItem(`proof:${sessionId}`);
+          if (raw) {
+            savedState = JSON.parse(raw);
+          }
+        } catch (err) {
+          console.error("Failed to parse saved proof state:", err);
+          savedState = { corrupt: true };
+        }
+      }
+
+      const app = Elm.Main.init({
+        flags: savedState,
+      });
+
+      app.ports.saveState.subscribe(({ sessionId: id, payload }) => {
+        try {
+          window.localStorage.setItem(`proof:${id}`, JSON.stringify(payload));
+        } catch (err) {
+          console.error("Failed to save proof state:", err);
+        }
+      });
+
+      app.ports.clearState.subscribe((id) => {
+        try {
+          window.localStorage.removeItem(`proof:${id}`);
+        } catch (err) {
+          console.error("Failed to clear proof state:", err);
+        }
+      });
+    </script>
+  </body>
+</html>

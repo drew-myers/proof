@@ -1,0 +1,307 @@
+module SessionTest exposing (suite)
+
+import Diff exposing (Side(..))
+import Expect
+import Prompt
+import Session
+    exposing
+        ( AgentStatus(..)
+        , Anchor(..)
+        , Interaction(..)
+        , Message(..)
+        , SessionEvent(..)
+        , SessionModel
+        , TurnState(..)
+        )
+import Set
+import Test exposing (Test, describe, test)
+
+
+sampleSession : SessionModel
+sampleSession =
+    Session.fromInit
+        { sessionId = "prf_test"
+        , title = "Sample Review"
+        , chunks =
+            [ { id = "c1"
+              , title = "src/app.ts"
+              , base = Just "const a = 1;\nconst b = 2;\n"
+              , current = "const a = 1;\nconst b = 3;\n"
+              }
+            ]
+        , agentStatus = AgentIdle
+        , events = []
+        }
+        Nothing
+        False
+
+
+addLineNote : SessionModel -> String -> SessionModel
+addLineNote session body =
+    let
+        ( s1, _ ) =
+            Session.startDrag "c1" NewSide 2 False session
+
+        ( s2, _ ) =
+            Session.endDrag s1
+
+        s3 =
+            Session.setComposerDraft body s2
+
+        ( s4, _ ) =
+            Session.submitComposer s3
+    in
+    s4
+
+
+suite : Test
+suite =
+    describe "Session & Prompt"
+        [ test "failed POST keeps notes queued for retry" <|
+            \_ ->
+                let
+                    s1 =
+                        addLineNote sampleSession "Should b be 3?"
+
+                    payload =
+                        Prompt.buildTurnPayload s1
+
+                    s2 =
+                        Session.markTurnSending payload.messageIds s1
+
+                    s3 =
+                        Session.failTurnPost "Network error" s2
+                in
+                Expect.all
+                    [ \s -> Expect.equal 1 (Session.countPendingMessages s.threads)
+                    , \s -> Expect.equal Idle s.turnState
+                    ]
+                    s3
+        , test "agent settling without replying restores queued notes" <|
+            \_ ->
+                let
+                    s1 =
+                        addLineNote sampleSession "Any thoughts?"
+
+                    payload =
+                        Prompt.buildTurnPayload s1
+
+                    s2 =
+                        s1
+                            |> Session.markTurnSending payload.messageIds
+                            |> Session.confirmTurnSent
+
+                    ( s3, _ ) =
+                        Session.handleStatusPoll (Ok { agentStatus = AgentIdle, events = [] }) s2
+                in
+                Expect.all
+                    [ \s -> Expect.equal 1 (Session.countPendingMessages s.threads)
+                    , \s -> Expect.equal Idle s.turnState
+                    , \s -> Expect.notEqual Nothing s.error
+                    ]
+                    s3
+        , test "multiple proof_respond events in one turn are all applied before idle" <|
+            \_ ->
+                let
+                    s1 =
+                        addLineNote sampleSession "Check this"
+
+                    payload =
+                        Prompt.buildTurnPayload s1
+
+                    s2 =
+                        s1
+                            |> Session.markTurnSending payload.messageIds
+                            |> Session.confirmTurnSent
+
+                    ( s3, _ ) =
+                        Session.handleStatusPoll
+                            (Ok
+                                { agentStatus = AgentThinking
+                                , events = [ AgentResponseEvent 1 { responses = [ { threadId = "th-1", body = "First reply" } ] } ]
+                                }
+                            )
+                            s2
+
+                    ( s4, _ ) =
+                        Session.handleStatusPoll
+                            (Ok
+                                { agentStatus = AgentIdle
+                                , events = [ AgentResponseEvent 2 { responses = [ { threadId = "th-1", body = "Second reply" } ] } ]
+                                }
+                            )
+                            s3
+
+                    msgCount =
+                        s4.threads |> List.head |> Maybe.map (.messages >> List.length) |> Maybe.withDefault 0
+                in
+                Expect.all
+                    [ \_ -> Expect.notEqual Idle s3.turnState
+                    , \_ -> Expect.equal Idle s4.turnState
+                    , \_ -> Expect.equal 3 msgCount
+                    , \_ -> Expect.equal 2 s4.lastAppliedSeq
+                    ]
+                    ()
+        , test "late StatusPolled while Idle is ignored" <|
+            \_ ->
+                let
+                    ( s2, _ ) =
+                        Session.handleStatusPoll
+                            (Ok { agentStatus = AgentThinking, events = [] })
+                            sampleSession
+                in
+                Expect.equal Idle s2.turnState
+        , test "clicking gutter with non-empty draft preserves draft instead of wiping it" <|
+            \_ ->
+                let
+                    ( s1, _ ) =
+                        Session.startDrag "c1" NewSide 1 False sampleSession
+
+                    ( s2, _ ) =
+                        Session.endDrag s1
+
+                    s3 =
+                        Session.setComposerDraft "Important unsaved draft" s2
+
+                    ( s4, _ ) =
+                        Session.startDrag "c1" NewSide 2 False s3
+                in
+                case s4.interaction of
+                    Composing comp ->
+                        Expect.all
+                            [ \_ -> Expect.equal "Important unsaved draft" comp.draft
+                            , \_ -> Expect.equal True comp.draftGuardNotice
+                            ]
+                            ()
+
+                    _ ->
+                        Expect.fail "Expected Composing to remain active"
+        , test "stale FinishCloseComposer token cannot close a newly opened composer" <|
+            \_ ->
+                let
+                    ( s1, _ ) =
+                        Session.openChunkNote "c1" sampleSession
+
+                    ( s2, maybeToken ) =
+                        Session.cancelComposer s1
+
+                    token =
+                        Maybe.withDefault 0 maybeToken
+
+                    ( s3, _ ) =
+                        Session.openChunkNote "c1" s2
+
+                    s4 =
+                        Session.finishCloseComposer token s3
+                in
+                case s4.interaction of
+                    Composing _ ->
+                        Expect.pass
+
+                    _ ->
+                        Expect.fail "Stale close token should not clear a new composer"
+        , test "line anchor stores quoted lines and chunk rev" <|
+            \_ ->
+                let
+                    s1 =
+                        addLineNote sampleSession "Nice"
+
+                    maybeAnchor =
+                        s1.threads |> List.head |> Maybe.map .anchor
+                in
+                Expect.equal
+                    (Just
+                        (LineAnchor
+                            { side = NewSide
+                            , startLine = 2
+                            , endLine = 2
+                            , quotedLines = [ "const b = 3;" ]
+                            , chunkRev = 0
+                            }
+                        )
+                    )
+                    maybeAnchor
+        , test "Prompt.buildTurnPayload returns exact threadIds and messageIds" <|
+            \_ ->
+                let
+                    s1 =
+                        addLineNote sampleSession "Check line 2"
+
+                    payload =
+                        Prompt.buildTurnPayload s1
+                in
+                Expect.all
+                    [ \_ -> Expect.equal [ "th-1" ] payload.threadIds
+                    , \_ -> Expect.equal [ "msg-1" ] payload.messageIds
+                    , \_ -> Expect.equal True (String.contains "const b = 3;" payload.prompt)
+                    ]
+                    ()
+        , test "resolving a thread collapses it and reopening expands it" <|
+            \_ ->
+                let
+                    s1 =
+                        addLineNote sampleSession "Fix typo"
+
+                    s2 =
+                        Session.toggleResolveThread "th-1" s1
+
+                    s3 =
+                        Session.toggleResolveThread "th-1" s2
+
+                    isResolved s =
+                        s.threads |> List.head |> Maybe.map .resolved |> Maybe.withDefault False
+                in
+                Expect.all
+                    [ \_ -> Expect.equal True (isResolved s2)
+                    , \_ -> Expect.equal True (Set.member "th-1" s2.collapsedThreads)
+                    , \_ -> Expect.equal False (isResolved s3)
+                    , \_ -> Expect.equal False (Set.member "th-1" s3.collapsedThreads)
+                    ]
+                    ()
+        , test "agent reply auto-expands a collapsed thread" <|
+            \_ ->
+                let
+                    s1 =
+                        addLineNote sampleSession "Check this"
+                            |> Session.toggleThread "th-1"
+
+                    ( s2, _ ) =
+                        Session.applyEvents
+                            [ AgentResponseEvent 1 { responses = [ { threadId = "th-1", body = "Looks good" } ] } ]
+                            s1
+                in
+                Expect.all
+                    [ \_ -> Expect.equal True (Set.member "th-1" s1.collapsedThreads)
+                    , \_ -> Expect.equal False (Set.member "th-1" s2.collapsedThreads)
+                    ]
+                    ()
+        , test "Prompt.buildFinishPrompt includes open and resolved sections" <|
+            \_ ->
+                let
+                    s1 =
+                        addLineNote sampleSession "Open question"
+
+                    ( s2, _ ) =
+                        Session.openChunkNote "c1" s1
+
+                    s3 =
+                        Session.setComposerDraft "Already agreed" s2
+
+                    ( s4, _ ) =
+                        Session.submitComposer s3
+
+                    s5 =
+                        Session.toggleResolveThread "th-2" s4
+
+                    finishPrompt =
+                        Prompt.buildFinishPrompt s5
+                in
+                Expect.all
+                    [ \_ -> Expect.equal True (String.contains "Proof review finalized:" finishPrompt)
+                    , \_ -> Expect.equal True (String.contains "## Open threads" finishPrompt)
+                    , \_ -> Expect.equal True (String.contains "## Resolved threads" finishPrompt)
+                    , \_ -> Expect.equal True (String.contains "Open question" finishPrompt)
+                    , \_ -> Expect.equal True (String.contains "Already agreed" finishPrompt)
+                    ]
+                    ()
+        ]

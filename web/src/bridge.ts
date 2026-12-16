@@ -29,13 +29,14 @@ declare global {
 }
 
 function readStoredTheme(): "light" | "dark" | null {
-  try {
-    const val = window.localStorage.getItem("proof:theme");
-    if (val === "light" || val === "dark") {
-      return val;
+  for (const part of document.cookie.split(";")) {
+    const [rawName, ...rest] = part.trim().split("=");
+    if (rawName === "proof_theme") {
+      const val = decodeURIComponent(rest.join("="));
+      if (val === "light" || val === "dark") {
+        return val;
+      }
     }
-  } catch {
-    // Ignore storage access errors.
   }
   return null;
 }
@@ -88,11 +89,8 @@ app.ports.clearState.subscribe((id) => {
 app.ports.setTheme.subscribe((theme) => {
   if (theme === "light" || theme === "dark") {
     document.documentElement.dataset.theme = theme;
-    try {
-      window.localStorage.setItem("proof:theme", theme);
-    } catch {
-      // Ignore storage access errors.
-    }
+    // Cookies on 127.0.0.1 are shared across ephemeral ports so the choice persists across sessions.
+    document.cookie = `proof_theme=${theme}; path=/; max-age=31536000; samesite=lax`;
   }
 });
 

@@ -82,9 +82,25 @@ const server = new ProofServer({
     );
     setTimeout(() => {
       server.pushAgentResponse({
-        responses: threadIds.map((threadId) => ({
+        responses: threadIds.map((threadId, idx) => ({
           threadId,
-          body: `Good catch on \`${threadId}\` — checking \`token.length === 0\` right after \`trim()\` makes sense:\n\n\`\`\`ts\nif (!token) {\n  res.status(401).json({ error: 'Empty token' });\n  return;\n}\n\`\`\``,
+          body: `Good catch on \`${threadId}\` — checking for an empty token right after \`trim()\` makes sense. Here is a proposed patch you can accept inline.`,
+          ...(idx === 0
+            ? {
+                proposal: {
+                  kind: "patch" as const,
+                  oldText: "  const token = header.slice('Bearer '.length).trim();\n  try {",
+                  newText: [
+                    "  const token = header.slice('Bearer '.length).trim();",
+                    "  if (!token) {",
+                    "    res.status(401).json({ error: 'Empty bearer token' });",
+                    "    return;",
+                    "  }",
+                    "  try {",
+                  ].join("\n"),
+                },
+              }
+            : {}),
         })),
       });
       server.setAgentStatus("idle");

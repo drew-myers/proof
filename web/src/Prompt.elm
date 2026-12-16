@@ -2,7 +2,18 @@ module Prompt exposing (TurnPayload, buildFinishPrompt, buildTurnPayload, format
 
 import Dict
 import Diff exposing (DiffLine(..), Side(..))
-import Session exposing (Anchor(..), Chunk, Message(..), SessionModel, Thread)
+import Session
+    exposing
+        ( Anchor(..)
+        , Chunk
+        , Message(..)
+        , Proposal
+        , ProposalChange(..)
+        , ProposalDecision(..)
+        , SessionModel
+        , Thread
+        )
+import Set
 
 
 type alias TurnPayload =
@@ -10,6 +21,65 @@ type alias TurnPayload =
     , threadIds : List String
     , pendingByThread : Dict.Dict String (List String)
     }
+
+
+codeFenceFor : String -> String
+codeFenceFor content =
+    let
+        step ch ( currentRun, maxRun ) =
+            if ch == '`' then
+                let
+                    next =
+                        currentRun + 1
+                in
+                ( next, max next maxRun )
+
+            else
+                ( 0, maxRun )
+
+        ( _, longest ) =
+            String.foldl step ( 0, 0 ) content
+    in
+    String.repeat (max 3 (longest + 1)) "`"
+
+
+formatChunkSnapshot : Chunk -> String
+formatChunkSnapshot chunk =
+    let
+        kindLabel =
+            if Session.isChunkDiff chunk then
+                "diff"
+
+            else
+                "new"
+
+        revSuffix =
+            if chunk.rev > 0 then
+                ", rev " ++ String.fromInt chunk.rev
+
+            else
+                ""
+
+        langHint =
+            Maybe.withDefault "" chunk.language
+
+        fence =
+            codeFenceFor chunk.current
+    in
+    "### Chunk `"
+        ++ chunk.id
+        ++ "` — "
+        ++ chunk.title
+        ++ " ("
+        ++ kindLabel
+        ++ revSuffix
+        ++ ")\n"
+        ++ fence
+        ++ langHint
+        ++ "\n"
+        ++ chunk.current
+        ++ "\n"
+        ++ fence
 
 
 buildFinishPrompt : SessionModel -> String
@@ -31,10 +101,28 @@ buildFinishPrompt session =
 
                                 else
                                     "new"
+
+                            revLabel =
+                                if c.rev > 0 then
+                                    ", edited · rev " ++ String.fromInt c.rev
+
+                                else
+                                    ""
                         in
-                        "- `" ++ c.id ++ "`: " ++ c.title ++ " (" ++ kindLabel ++ ")"
+                        "- `" ++ c.id ++ "`: " ++ c.title ++ " (" ++ kindLabel ++ revLabel ++ ")"
                     )
                 |> String.join "\n"
+
+        editedChunks =
+            List.filter (\c -> c.rev > 0) session.chunks
+
+        updatedChunksSection =
+            if List.isEmpty editedChunks then
+                ""
+
+            else
+                "\n\n## Updated chunk contents\n\n"
+                    ++ (editedChunks |> List.map formatChunkSnapshot |> String.join "\n\n")
 
         ( resolvedThreads, openThreads ) =
             List.partition .resolved session.threads
@@ -51,7 +139,11 @@ buildFinishPrompt session =
 
         notesBody =
             if List.isEmpty session.threads then
-                "\n\nNo comments were left — the user closed the review as-is."
+                if List.isEmpty editedChunks then
+                    "\n\nNo comments were left — the user closed the review as-is."
+
+                else
+                    ""
 
             else
                 formatSection "Open threads" openThreads
@@ -61,9 +153,10 @@ buildFinishPrompt session =
         ++ session.title
         ++ "\" ("
         ++ session.sessionId
-        ++ ").\nReview the final notes below and continue based on our conversation and the threads."
+        ++ ").\nReview the final notes and updated chunks below and continue based on our conversation and the threads."
         ++ "\n\n## Reviewed chunks\n\n"
         ++ chunksSummary
+        ++ updatedChunksSection
         ++ notesBody
 
 
@@ -92,7 +185,11 @@ formatThreadBlock chunkMap thread =
                         ""
 
                     else
-                        "\n```diff\n" ++ excerpt ++ "\n```\n"
+                        let
+                            fence =
+                                codeFenceFor excerpt
+                        in
+                        "\n" ++ fence ++ "diff\n" ++ excerpt ++ "\n" ++ fence ++ "\n"
 
                 Nothing ->
                     ""
@@ -123,6 +220,23 @@ buildTurnPayload session =
         threadIds =
             List.map .id pendingThreads
 
+        pendingChunkIds =
+            pendingThreads
+                |> List.map .chunkId
+                |> Set.fromList
+
+        relevantChunks =
+            List.filter (\c -> Set.member c.id pendingChunkIds || c.rev > 0) session.chunks
+
+        chunksSection =
+            if List.isEmpty relevantChunks then
+                ""
+
+            else
+                "\n## Current chunk contents\n\n"
+                    ++ (relevantChunks |> List.map formatChunkSnapshot |> String.join "\n\n")
+                    ++ "\n\n"
+
         unsentIdsFor thread =
             thread.messages
                 |> List.filterMap
@@ -151,6 +265,7 @@ buildTurnPayload session =
                 ++ session.sessionId
                 ++ ").\n"
                 ++ "Reply to every pending thread below by calling `proof_respond` with matching `threadId` values.\n"
+                ++ "To propose a code edit the user can accept inline, attach a `proposal` (`kind: \"patch\"` with exact `oldText`/`newText` from the current chunk content, or `kind: \"replace_chunk\"` to replace the entire chunk).\n"
 
         chunkMap =
             session.chunks
@@ -159,11 +274,42 @@ buildTurnPayload session =
     in
     { prompt =
         headerText
-            ++ "\n"
+            ++ chunksSection
+            ++ "## Pending threads\n\n"
             ++ (pendingThreads |> List.map (formatThreadBlock chunkMap) |> String.join "\n\n")
     , threadIds = threadIds
     , pendingByThread = pendingByThread
     }
+
+
+formatProposalSummary : Proposal -> String
+formatProposalSummary prop =
+    let
+        kindDesc =
+            case prop.change of
+                PatchChange _ ->
+                    "patch"
+
+                ReplaceChunkChange rep ->
+                    case rep.base of
+                        Just _ ->
+                            "chunk replacement (diff)"
+
+                        Nothing ->
+                            "chunk replacement (new)"
+
+        statusDesc =
+            case prop.decision of
+                ProposalPending ->
+                    "pending"
+
+                ProposalAccepted info ->
+                    "ACCEPTED by user at rev " ++ String.fromInt info.appliedAtRev
+
+                ProposalRejected info ->
+                    "REJECTED by user: " ++ info.reason
+    in
+    "\n  - *Proposed " ++ kindDesc ++ " (" ++ statusDesc ++ ")*"
 
 
 formatMessageLine : Message -> String
@@ -181,7 +327,13 @@ formatMessageLine msg =
             "- **" ++ who ++ "**: " ++ rec.body
 
         AgentMessage rec ->
-            "- **Agent**: " ++ rec.body
+            let
+                proposalSuffix =
+                    rec.proposal
+                        |> Maybe.map formatProposalSummary
+                        |> Maybe.withDefault ""
+            in
+            "- **Agent**: " ++ rec.body ++ proposalSuffix
 
 
 extractAnchorSnippet : Chunk -> Anchor -> String
@@ -189,6 +341,11 @@ extractAnchorSnippet chunk anchor =
     case anchor of
         ChunkAnchor ->
             ""
+
+        DetachedAnchor info ->
+            info.quotedLines
+                |> List.indexedMap (\i txt -> String.fromInt (info.originalStartLine + i) ++ " - " ++ txt)
+                |> String.join "\n"
 
         LineAnchor info ->
             let
@@ -265,3 +422,22 @@ formatAnchorLabel anchor =
 
             else
                 sidePrefix ++ "L" ++ String.fromInt info.startLine ++ "-L" ++ String.fromInt info.endLine
+
+        DetachedAnchor info ->
+            let
+                sidePrefix =
+                    case info.originalSide of
+                        OldSide ->
+                            "old "
+
+                        NewSide ->
+                            ""
+
+                range =
+                    if info.originalStartLine == info.originalEndLine then
+                        sidePrefix ++ "L" ++ String.fromInt info.originalStartLine
+
+                    else
+                        sidePrefix ++ "L" ++ String.fromInt info.originalStartLine ++ "-L" ++ String.fromInt info.originalEndLine
+            in
+            range ++ " · removed"

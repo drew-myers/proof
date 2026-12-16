@@ -4,7 +4,13 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { type ChunkInput, openBrowser, ProofServer } from "./server.ts";
+import {
+  type ChunkInput,
+  openBrowser,
+  ProofServer,
+  type ProposalInput,
+  type ThreadReply,
+} from "./server.ts";
 
 function resolveDistDir(): string {
   const here = dirname(fileURLToPath(import.meta.url));
@@ -57,6 +63,67 @@ function normalizeChunks(
       content: chunk.content ?? chunk.after ?? "",
     };
   });
+}
+
+function normalizeProposal(
+  raw: {
+    kind: "patch" | "replace_chunk";
+    oldText?: string;
+    newText?: string;
+    mode?: "diff" | "new";
+    before?: string;
+    after?: string;
+    content?: string;
+  },
+  threadId: string,
+): ProposalInput {
+  if (raw.kind === "patch") {
+    if (typeof raw.oldText !== "string" || typeof raw.newText !== "string") {
+      throw new Error(
+        `Invalid patch proposal for thread ${threadId}: both oldText and newText are required.`,
+      );
+    }
+    if (raw.oldText === raw.newText) {
+      throw new Error(
+        `Invalid patch proposal for thread ${threadId}: oldText and newText must differ.`,
+      );
+    }
+    return {
+      kind: "patch",
+      oldText: raw.oldText,
+      newText: raw.newText,
+    };
+  }
+
+  const isDiff =
+    raw.mode === "diff" ||
+    (raw.mode !== "new" && (raw.before !== undefined || raw.after !== undefined));
+
+  if (isDiff) {
+    if (raw.before === undefined && raw.after === undefined) {
+      throw new Error(
+        `Invalid replace_chunk diff proposal for thread ${threadId}: provide before and after.`,
+      );
+    }
+    return {
+      kind: "replace_chunk",
+      mode: "diff",
+      before: raw.before ?? "",
+      after: raw.after ?? "",
+    };
+  }
+
+  const content = raw.content ?? raw.after;
+  if (content === undefined) {
+    throw new Error(
+      `Invalid replace_chunk new proposal for thread ${threadId}: provide content.`,
+    );
+  }
+  return {
+    kind: "replace_chunk",
+    mode: "new",
+    content,
+  };
 }
 
 export default function (pi: ExtensionAPI) {
@@ -210,12 +277,54 @@ export default function (pi: ExtensionAPI) {
     promptSnippet: "Post replies into comment threads in the active proof browser review session.",
     promptGuidelines: [
       "When responding to a proof-turn message, call proof_respond with a reply for every pending threadId.",
+      "To propose an applicable code change inside a thread, attach a proposal: use kind 'patch' with exact oldText and newText from the chunk's current content for surgical edits, or kind 'replace_chunk' (with mode 'diff' or 'new') to replace the entire chunk.",
     ],
     parameters: Type.Object({
       responses: Type.Array(
         Type.Object({
           threadId: Type.String({ description: "Thread ID from the proof turn message" }),
           body: Type.String({ description: "Reply text to append to the thread" }),
+          proposal: Type.Optional(
+            Type.Object(
+              {
+                kind: Type.Union([Type.Literal("patch"), Type.Literal("replace_chunk")], {
+                  description:
+                    "Use 'patch' for a surgical oldText -> newText edit on the chunk's current text, or 'replace_chunk' to replace the whole chunk.",
+                }),
+                oldText: Type.Optional(
+                  Type.String({
+                    description: "Exact text from the chunk's current content to replace (required for kind: 'patch')",
+                  }),
+                ),
+                newText: Type.Optional(
+                  Type.String({
+                    description: "Replacement text (required for kind: 'patch')",
+                  }),
+                ),
+                mode: Type.Optional(
+                  Type.Union([Type.Literal("diff"), Type.Literal("new")], {
+                    description: "Chunk mode for kind: 'replace_chunk' ('diff' uses before/after, 'new' uses content)",
+                  }),
+                ),
+                before: Type.Optional(
+                  Type.String({
+                    description: "Baseline text for kind: 'replace_chunk' with mode: 'diff'",
+                  }),
+                ),
+                after: Type.Optional(
+                  Type.String({
+                    description: "Updated text for kind: 'replace_chunk' with mode: 'diff'",
+                  }),
+                ),
+                content: Type.Optional(
+                  Type.String({
+                    description: "Full chunk text for kind: 'replace_chunk' with mode: 'new'",
+                  }),
+                ),
+              },
+              { description: "Optional proposed code change the user can Accept or Reject inside this thread" },
+            ),
+          ),
         }),
         { minItems: 1, description: "Thread replies to send back to the browser" },
       ),
@@ -225,8 +334,16 @@ export default function (pi: ExtensionAPI) {
         throw new Error("No active proof review session.");
       }
 
+      const normalizedResponses: ThreadReply[] = params.responses.map((reply) => ({
+        threadId: reply.threadId,
+        body: reply.body,
+        ...(reply.proposal
+          ? { proposal: normalizeProposal(reply.proposal, reply.threadId) }
+          : {}),
+      }));
+
       const { seq, unknownThreadIds } = activeServer.pushAgentResponse({
-        responses: params.responses,
+        responses: normalizedResponses,
       });
 
       const warning =

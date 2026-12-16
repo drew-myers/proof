@@ -129,6 +129,13 @@ type SessionMsg
     | SubmitReply String
     | SubmitComposerAndSend
     | SubmitReplyAndSend String
+    | AcceptProposal String String
+    | StartRejectProposal String String
+    | UpdateRejectReason String
+    | CancelRejectProposal
+    | SubmitRejectProposal
+    | SubmitRejectProposalAndSend
+    | RequestProposalFix String String
     | TriggerAgentTurn
     | AgentTurnPosted (Result Http.Error ())
     | PollTick Time.Posix
@@ -232,6 +239,12 @@ update msg model =
                                     , error = Just "Add or cancel your unsaved draft before finishing."
                                 }
 
+                            RejectingProposal rej ->
+                                { session
+                                    | interaction = RejectingProposal { rej | draftGuardNotice = True }
+                                    , error = Just "Submit or cancel your rejection note before finishing."
+                                }
+
                             _ ->
                                 { session | error = Just "Add or clear your unsaved reply draft before finishing." }
                 in
@@ -262,7 +275,7 @@ update msg model =
             if session.turnState /= Idle || isSubmittingClose closeFlow then
                 ( model, Cmd.none )
 
-            else if List.isEmpty session.threads && not (Session.hasUnsavedDrafts session) then
+            else if List.isEmpty session.threads && not (Session.hasUnsavedDrafts session) && not (Session.hasEditedChunks session) then
                 ( { model | phase = Ready SubmittingDiscard { session | error = Nothing } }
                 , postDiscard
                 )
@@ -324,7 +337,7 @@ updateSession msg session =
             in
             ( nextSession
             , if shouldFocus then
-                focusComposer
+                focusActiveInput nextSession
 
               else
                 Cmd.none
@@ -355,7 +368,7 @@ updateSession msg session =
             in
             ( nextSession
             , if shouldFocus then
-                focusComposer
+                focusActiveInput nextSession
 
               else
                 Cmd.none
@@ -493,6 +506,99 @@ updateSession msg session =
                 turnCmd
             )
 
+        AcceptProposal threadId msgId ->
+            case Session.acceptProposal threadId msgId session of
+                Ok ( nextSession, updatedChunk ) ->
+                    let
+                        cleaned =
+                            clearStorageCorrupt nextSession
+                    in
+                    ( cleaned
+                    , Cmd.batch
+                        [ persistSession cleaned
+                        , requestHighlights (Codec.encodeHighlightJobs [ updatedChunk ])
+                        ]
+                    )
+
+                Err errMsg ->
+                    ( { session | error = Just errMsg }, Cmd.none )
+
+        StartRejectProposal threadId msgId ->
+            let
+                ( nextSession, shouldFocus ) =
+                    Session.startRejectProposal threadId msgId session
+            in
+            ( nextSession
+            , if shouldFocus then
+                focusActiveInput nextSession
+
+              else
+                Cmd.none
+            )
+
+        UpdateRejectReason textValue ->
+            ( Session.setRejectReason textValue session
+            , Cmd.none
+            )
+
+        CancelRejectProposal ->
+            ( Session.cancelRejectProposal session
+            , Cmd.none
+            )
+
+        SubmitRejectProposal ->
+            let
+                ( nextSession, didSubmit ) =
+                    Session.submitRejectProposal session
+            in
+            if didSubmit then
+                let
+                    cleaned =
+                        clearStorageCorrupt nextSession
+                in
+                ( cleaned, persistSession cleaned )
+
+            else
+                ( nextSession, Cmd.none )
+
+        SubmitRejectProposalAndSend ->
+            let
+                ( afterReject, didSubmit ) =
+                    Session.submitRejectProposal session
+
+                nextBase =
+                    if didSubmit then
+                        clearStorageCorrupt afterReject
+
+                    else
+                        afterReject
+
+                ( finalSession, turnCmd ) =
+                    startAgentTurn nextBase
+            in
+            ( finalSession
+            , if didSubmit then
+                Cmd.batch [ persistSession nextBase, turnCmd ]
+
+              else
+                turnCmd
+            )
+
+        RequestProposalFix threadId msgId ->
+            let
+                ( nextSession, didAdd ) =
+                    Session.requestProposalFix threadId msgId session
+            in
+            if didAdd then
+                let
+                    cleaned =
+                        clearStorageCorrupt nextSession
+                in
+                ( cleaned, persistSession cleaned )
+
+            else
+                ( nextSession, Cmd.none )
+
         TriggerAgentTurn ->
             startAgentTurn session
 
@@ -572,6 +678,16 @@ persistSession session =
 focusComposer : Cmd Msg
 focusComposer =
     Task.attempt (\_ -> NoOp) (Dom.focus "composer-input")
+
+
+focusActiveInput : SessionModel -> Cmd Msg
+focusActiveInput session =
+    case session.interaction of
+        RejectingProposal _ ->
+            Task.attempt (\_ -> NoOp) (Dom.focus "reject-reason-input")
+
+        _ ->
+            focusComposer
 
 
 
@@ -723,6 +839,13 @@ viewHandlers =
     , onUpdateReplyDraft = \tid val -> ForSession (UpdateReplyDraft tid val)
     , onSubmitReply = ForSession << SubmitReply
     , onSubmitReplyAndSend = ForSession << SubmitReplyAndSend
+    , onAcceptProposal = \tid mid -> ForSession (AcceptProposal tid mid)
+    , onStartRejectProposal = \tid mid -> ForSession (StartRejectProposal tid mid)
+    , onUpdateRejectReason = ForSession << UpdateRejectReason
+    , onSubmitRejectProposal = ForSession SubmitRejectProposal
+    , onSubmitRejectProposalAndSend = ForSession SubmitRejectProposalAndSend
+    , onCancelRejectProposal = ForSession CancelRejectProposal
+    , onRequestProposalFix = \tid mid -> ForSession (RequestProposalFix tid mid)
     , onToggleTheme = ToggleTheme
     , onDismissError = ForSession DismissError
     }

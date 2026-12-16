@@ -3,11 +3,18 @@ module Session exposing
     , AgentStatus(..)
     , Anchor(..)
     , Chunk
+    , ChunkEdit
     , ChunkHighlights
     , InitPayload
     , Interaction(..)
     , Message(..)
+    , PersistedChunk
     , PersistedState
+    , Proposal
+    , ProposalApplicability(..)
+    , ProposalChange(..)
+    , ProposalDecision(..)
+    , ProposalInput(..)
     , SessionEvent(..)
     , SessionModel
     , StatusPayload
@@ -15,31 +22,42 @@ module Session exposing
     , Thread
     , ThreadReply
     , TurnState(..)
+    , acceptProposal
     , addReply
+    , applyChunkEdit
     , applyEvents
     , applyHighlights
     , beginPoll
     , cancelComposer
+    , cancelRejectProposal
     , chunkLines
     , confirmTurnSent
     , countPendingMessages
     , endDrag
+    , evaluateProposal
     , failTurnPost
+    , findChunk
     , finishCloseComposer
     , fromInit
     , handleStatusPoll
+    , hasEditedChunks
     , hasUnsavedDrafts
     , hasUnsentUserMessage
     , indexThreadsForChunk
+    , isAnchorEdited
     , isChunkDiff
     , isRowSelected
     , markTurnSending
     , messageId
     , openChunkNote
     , quoteLinesForAnchor
+    , requestProposalFix
     , setComposerDraft
+    , setRejectReason
     , startDrag
+    , startRejectProposal
     , submitComposer
+    , submitRejectProposal
     , toggleChunk
     , toggleResolveThread
     , toggleThread
@@ -62,11 +80,66 @@ type Anchor
         , quotedLines : List String
         , chunkRev : Int
         }
+    | DetachedAnchor
+        { originalSide : Side
+        , originalStartLine : Int
+        , originalEndLine : Int
+        , quotedLines : List String
+        , originalRev : Int
+        , detachedAtRev : Int
+        }
+
+
+type ProposalInput
+    = PatchProposalInput
+        { oldText : String
+        , newText : String
+        }
+    | ReplaceChunkProposalInput
+        { base : Maybe String
+        , current : String
+        }
+
+
+type ProposalChange
+    = PatchChange
+        { oldText : String
+        , newText : String
+        }
+    | ReplaceChunkChange
+        { base : Maybe String
+        , current : String
+        , targetRev : Int
+        }
+
+
+type ProposalDecision
+    = ProposalPending
+    | ProposalAccepted { appliedAtRev : Int }
+    | ProposalRejected { reason : String }
+
+
+type alias Proposal =
+    { id : String
+    , change : ProposalChange
+    , decision : ProposalDecision
+    }
+
+
+type ProposalApplicability
+    = PatchApplicable
+        { startLine : Int
+        , endLine : Int
+        , nextCurrent : String
+        }
+    | ReplaceApplicable
+    | ProposalAmbiguous Int
+    | ProposalOutdated
 
 
 type Message
     = UserMessage { id : String, body : String, sent : Bool }
-    | AgentMessage { id : String, body : String }
+    | AgentMessage { id : String, body : String, proposal : Maybe Proposal }
 
 
 type alias Thread =
@@ -97,10 +170,26 @@ type alias Chunk =
     { id : String
     , title : String
     , language : Maybe String
+    , initialBase : Maybe String
+    , initialCurrent : String
     , base : Maybe String
     , current : String
     , rev : Int
     , lines : List DiffLine
+    }
+
+
+type alias ChunkEdit =
+    { chunkId : String
+    , nextBase : Maybe String
+    , nextCurrent : String
+    }
+
+
+type alias PersistedChunk =
+    { base : Maybe String
+    , current : String
+    , rev : Int
     }
 
 
@@ -125,6 +214,12 @@ type Interaction
         , anchor : Anchor
         , draft : String
         }
+    | RejectingProposal
+        { threadId : String
+        , messageId : String
+        , reason : String
+        , draftGuardNotice : Bool
+        }
 
 
 type AgentStatus
@@ -145,6 +240,7 @@ type TurnState
 type alias ThreadReply =
     { threadId : String
     , body : String
+    , proposal : Maybe ProposalInput
     }
 
 
@@ -173,9 +269,11 @@ type alias StatusPayload =
 
 
 type alias PersistedState =
-    { threads : List Thread
+    { chunkEdits : Dict String PersistedChunk
+    , threads : List Thread
     , nextThreadNum : Int
     , nextMsgNum : Int
+    , nextProposalNum : Int
     , lastAppliedSeq : Int
     , replyDrafts : Dict String String
     , collapsedChunks : Set String
@@ -191,6 +289,7 @@ type alias SessionModel =
     , threads : List Thread
     , nextThreadNum : Int
     , nextMsgNum : Int
+    , nextProposalNum : Int
     , nextCloseToken : Int
     , nextTurnId : Int
     , interaction : Interaction
@@ -204,6 +303,13 @@ type alias SessionModel =
     , error : Maybe String
     , storageCorrupt : Bool
     }
+
+
+normalizeNewlines : String -> String
+normalizeNewlines raw =
+    raw
+        |> String.replace "\u{000D}\n" "\n"
+        |> String.replace "\u{000D}" "\n"
 
 
 applyHighlights : List ChunkHighlights -> SessionModel -> SessionModel
@@ -244,19 +350,49 @@ isChunkDiff chunk =
     chunk.base /= Nothing
 
 
+hasEditedChunks : SessionModel -> Bool
+hasEditedChunks session =
+    List.any (\c -> c.rev > 0) session.chunks
+
+
 fromInit : InitPayload -> Maybe PersistedState -> Bool -> SessionModel
 fromInit payload maybeSaved storageCorrupt =
     let
+        savedChunkEdits =
+            maybeSaved
+                |> Maybe.map .chunkEdits
+                |> Maybe.withDefault Dict.empty
+
         chunks =
             List.map
                 (\raw ->
+                    let
+                        initBase =
+                            Maybe.map normalizeNewlines raw.base
+
+                        initCurrent =
+                            normalizeNewlines raw.current
+
+                        ( liveBase, liveCurrent, liveRev ) =
+                            case Dict.get raw.id savedChunkEdits of
+                                Just savedChunk ->
+                                    ( Maybe.map normalizeNewlines savedChunk.base
+                                    , normalizeNewlines savedChunk.current
+                                    , savedChunk.rev
+                                    )
+
+                                Nothing ->
+                                    ( initBase, initCurrent, 0 )
+                    in
                     { id = raw.id
                     , title = raw.title
                     , language = raw.language
-                    , base = raw.base
-                    , current = raw.current
-                    , rev = 0
-                    , lines = chunkLines raw.base raw.current
+                    , initialBase = initBase
+                    , initialCurrent = initCurrent
+                    , base = liveBase
+                    , current = liveCurrent
+                    , rev = liveRev
+                    , lines = chunkLines liveBase liveCurrent
                     }
                 )
                 payload.chunks
@@ -282,6 +418,7 @@ fromInit payload maybeSaved storageCorrupt =
                     , threads = saved.threads
                     , nextThreadNum = saved.nextThreadNum
                     , nextMsgNum = saved.nextMsgNum
+                    , nextProposalNum = saved.nextProposalNum
                     , nextCloseToken = 1
                     , nextTurnId = 2
                     , interaction = NoInteraction
@@ -303,6 +440,7 @@ fromInit payload maybeSaved storageCorrupt =
                     , threads = []
                     , nextThreadNum = 1
                     , nextMsgNum = 1
+                    , nextProposalNum = 1
                     , nextCloseToken = 1
                     , nextTurnId = 2
                     , interaction = NoInteraction
@@ -380,6 +518,13 @@ findChunk chunkId chunks =
         |> List.head
 
 
+findThread : String -> List Thread -> Maybe Thread
+findThread threadId threads =
+    threads
+        |> List.filter (\t -> t.id == threadId)
+        |> List.head
+
+
 quoteLinesForAnchor : Chunk -> Side -> Int -> Int -> List String
 quoteLinesForAnchor chunk side startLine endLine =
     chunk.lines
@@ -405,6 +550,23 @@ quoteLinesForAnchor chunk side startLine endLine =
                     Nothing ->
                         Nothing
             )
+
+
+isAnchorEdited : Chunk -> Anchor -> Bool
+isAnchorEdited chunk anchor =
+    case anchor of
+        LineAnchor info ->
+            if List.isEmpty info.quotedLines then
+                False
+
+            else
+                quoteLinesForAnchor chunk info.side info.startLine info.endLine /= info.quotedLines
+
+        ChunkAnchor ->
+            False
+
+        DetachedAnchor _ ->
+            False
 
 
 makeLineAnchor : List Chunk -> String -> Side -> Int -> Int -> Anchor
@@ -442,6 +604,9 @@ hasNonEmptyDraft interaction =
         Composing comp ->
             not (String.isEmpty (String.trim comp.draft))
 
+        RejectingProposal rej ->
+            not (String.isEmpty (String.trim rej.reason))
+
         _ ->
             False
 
@@ -476,7 +641,7 @@ startDrag chunkId side lineNum shiftKey session =
                         else
                             startFreshOrGuard chunkId side lineNum session
 
-                    ChunkAnchor ->
+                    _ ->
                         startFreshOrGuard chunkId side lineNum session
 
             else
@@ -571,6 +736,22 @@ guardActiveDraft session =
             { session
                 | interaction = Composing { comp | draftGuardNotice = True }
                 , collapsedChunks = Set.remove comp.chunkId session.collapsedChunks
+            }
+
+        RejectingProposal rej ->
+            let
+                nextCollapsedChunks =
+                    case findThread rej.threadId session.threads of
+                        Just thread ->
+                            Set.remove thread.chunkId session.collapsedChunks
+
+                        Nothing ->
+                            session.collapsedChunks
+            in
+            { session
+                | interaction = RejectingProposal { rej | draftGuardNotice = True }
+                , collapsedChunks = nextCollapsedChunks
+                , collapsedThreads = Set.remove rej.threadId session.collapsedThreads
             }
 
         _ ->
@@ -785,6 +966,717 @@ toggleResolveThread threadId session =
     }
 
 
+
+-- CHUNK EDITS & ANCHOR RECONCILIATION
+
+
+{-| Single authoritative transition for mutating a chunk's text or baseline.
+Recomputes diff lines, increments the revision, and reconciles all anchors on
+threads and active composer interactions for that chunk.
+-}
+applyChunkEdit : ChunkEdit -> SessionModel -> Maybe ( SessionModel, Chunk )
+applyChunkEdit edit session =
+    case findChunk edit.chunkId session.chunks of
+        Nothing ->
+            Nothing
+
+        Just oldChunk ->
+            let
+                nextBase =
+                    Maybe.map normalizeNewlines edit.nextBase
+
+                nextCurrent =
+                    normalizeNewlines edit.nextCurrent
+
+                nextRev =
+                    oldChunk.rev + 1
+
+                updatedChunk =
+                    { oldChunk
+                        | base = nextBase
+                        , current = nextCurrent
+                        , rev = nextRev
+                        , lines = chunkLines nextBase nextCurrent
+                    }
+
+                remapNewSide =
+                    if oldChunk.current == nextCurrent then
+                        identity
+
+                    else
+                        remapAnchorWithMap (buildLineRemap (Diff.diffLines oldChunk.current nextCurrent)) nextRev
+
+                remapOldSide =
+                    if oldChunk.base == nextBase then
+                        identity
+
+                    else
+                        case ( oldChunk.base, nextBase ) of
+                            ( Just oldB, Just newB ) ->
+                                remapAnchorWithMap (buildLineRemap (Diff.diffLines oldB newB)) nextRev
+
+                            _ ->
+                                detachLineAnchor nextRev
+
+                reconcileAnchor anchor =
+                    case anchor of
+                        ChunkAnchor ->
+                            ChunkAnchor
+
+                        DetachedAnchor _ ->
+                            anchor
+
+                        LineAnchor info ->
+                            case info.side of
+                                NewSide ->
+                                    remapNewSide anchor
+
+                                OldSide ->
+                                    remapOldSide anchor
+
+                nextChunks =
+                    List.map
+                        (\c ->
+                            if c.id == edit.chunkId then
+                                updatedChunk
+
+                            else
+                                c
+                        )
+                        session.chunks
+
+                nextThreads =
+                    List.map
+                        (\thread ->
+                            if thread.chunkId == edit.chunkId then
+                                { thread | anchor = reconcileAnchor thread.anchor }
+
+                            else
+                                thread
+                        )
+                        session.threads
+
+                nextInteraction =
+                    case session.interaction of
+                        Composing comp ->
+                            if comp.chunkId == edit.chunkId then
+                                Composing { comp | anchor = reconcileAnchor comp.anchor }
+
+                            else
+                                session.interaction
+
+                        ClosingComposer closing ->
+                            if closing.chunkId == edit.chunkId then
+                                ClosingComposer { closing | anchor = reconcileAnchor closing.anchor }
+
+                            else
+                                session.interaction
+
+                        Dragging drag ->
+                            if drag.chunkId == edit.chunkId then
+                                NoInteraction
+
+                            else
+                                session.interaction
+
+                        _ ->
+                            session.interaction
+            in
+            Just
+                ( { session
+                    | chunks = nextChunks
+                    , threads = nextThreads
+                    , interaction = nextInteraction
+                  }
+                , updatedChunk
+                )
+
+
+buildLineRemap : List DiffLine -> Dict Int (Maybe ( Int, Int ))
+buildLineRemap diff =
+    let
+        flush removedNums addedNums acc =
+            let
+                targetSpan =
+                    case ( List.minimum addedNums, List.maximum addedNums ) of
+                        ( Just lo, Just hi ) ->
+                            Just ( lo, hi )
+
+                        _ ->
+                            Nothing
+            in
+            List.foldl (\oldN dict -> Dict.insert oldN targetSpan dict) acc removedNums
+
+        step line ( removedNums, addedNums, acc ) =
+            case line of
+                Context oldN newN _ ->
+                    let
+                        flushed =
+                            flush removedNums addedNums acc
+                    in
+                    ( [], [], Dict.insert oldN (Just ( newN, newN )) flushed )
+
+                Removed oldN _ ->
+                    ( oldN :: removedNums, addedNums, acc )
+
+                Added newN _ ->
+                    ( removedNums, newN :: addedNums, acc )
+
+        ( endRem, endAdd, endAcc ) =
+            List.foldl step ( [], [], Dict.empty ) diff
+    in
+    flush endRem endAdd endAcc
+
+
+remapAnchorWithMap : Dict Int (Maybe ( Int, Int )) -> Int -> Anchor -> Anchor
+remapAnchorWithMap lineMap nextRev anchor =
+    case anchor of
+        LineAnchor info ->
+            let
+                spans =
+                    List.range info.startLine info.endLine
+                        |> List.filterMap (\oldN -> Dict.get oldN lineMap |> Maybe.andThen identity)
+
+                starts =
+                    List.map Tuple.first spans
+
+                ends =
+                    List.map Tuple.second spans
+            in
+            case ( List.minimum starts, List.maximum ends ) of
+                ( Just nextStart, Just nextEnd ) ->
+                    LineAnchor
+                        { info
+                            | startLine = nextStart
+                            , endLine = nextEnd
+                        }
+
+                _ ->
+                    detachLineAnchor nextRev anchor
+
+        _ ->
+            anchor
+
+
+detachLineAnchor : Int -> Anchor -> Anchor
+detachLineAnchor nextRev anchor =
+    case anchor of
+        LineAnchor info ->
+            DetachedAnchor
+                { originalSide = info.side
+                , originalStartLine = info.startLine
+                , originalEndLine = info.endLine
+                , quotedLines = info.quotedLines
+                , originalRev = info.chunkRev
+                , detachedAtRev = nextRev
+                }
+
+        _ ->
+            anchor
+
+
+
+-- PROPOSALS
+
+
+countNewlines : String -> Int
+countNewlines str =
+    String.foldl
+        (\ch acc ->
+            if ch == '\n' then
+                acc + 1
+
+            else
+                acc
+        )
+        0
+        str
+
+
+buildPatchMatch : String -> String -> String -> Int -> { startLine : Int, endLine : Int, nextCurrent : String }
+buildPatchMatch current oldText newText idx =
+    let
+        before =
+            String.slice 0 idx current
+
+        after =
+            String.slice (idx + String.length oldText) (String.length current) current
+
+        startLine =
+            1 + countNewlines before
+
+        trimmedOld =
+            if String.endsWith "\n" oldText then
+                String.dropRight 1 oldText
+
+            else
+                oldText
+
+        endLine =
+            startLine + countNewlines trimmedOld
+    in
+    { startLine = startLine
+    , endLine = endLine
+    , nextCurrent = before ++ newText ++ after
+    }
+
+
+spanDistance : Int -> Int -> Int -> Int -> Int
+spanDistance aStart aEnd bStart bEnd =
+    if aEnd < bStart then
+        bStart - aEnd
+
+    else if bEnd < aStart then
+        aStart - bEnd
+
+    else
+        0
+
+
+evaluateProposal : Chunk -> Anchor -> Proposal -> ProposalApplicability
+evaluateProposal chunk threadAnchor proposal =
+    case proposal.change of
+        PatchChange patch ->
+            let
+                oldText =
+                    normalizeNewlines patch.oldText
+
+                newText =
+                    normalizeNewlines patch.newText
+            in
+            if String.isEmpty oldText then
+                if String.isEmpty chunk.current then
+                    PatchApplicable
+                        { startLine = 1
+                        , endLine = 1
+                        , nextCurrent = newText
+                        }
+
+                else
+                    ProposalOutdated
+
+            else
+                case String.indexes oldText chunk.current of
+                    [] ->
+                        ProposalOutdated
+
+                    [ idx ] ->
+                        PatchApplicable (buildPatchMatch chunk.current oldText newText idx)
+
+                    many ->
+                        case threadAnchor of
+                            LineAnchor info ->
+                                if info.side == NewSide then
+                                    let
+                                        scored =
+                                            many
+                                                |> List.map
+                                                    (\idx ->
+                                                        let
+                                                            match =
+                                                                buildPatchMatch chunk.current oldText newText idx
+
+                                                            dist =
+                                                                spanDistance match.startLine match.endLine info.startLine info.endLine
+                                                        in
+                                                        ( dist, match )
+                                                    )
+                                                |> List.sortBy Tuple.first
+                                    in
+                                    case scored of
+                                        ( bestDist, bestMatch ) :: ( secondDist, _ ) :: _ ->
+                                            if bestDist < secondDist then
+                                                PatchApplicable bestMatch
+
+                                            else
+                                                ProposalAmbiguous (List.length many)
+
+                                        _ ->
+                                            ProposalAmbiguous (List.length many)
+
+                                else
+                                    ProposalAmbiguous (List.length many)
+
+                            _ ->
+                                ProposalAmbiguous (List.length many)
+
+        ReplaceChunkChange rep ->
+            if chunk.rev == rep.targetRev then
+                ReplaceApplicable
+
+            else
+                ProposalOutdated
+
+
+findProposalMessage : String -> String -> List Thread -> Maybe ( Thread, Proposal )
+findProposalMessage threadId targetMsgId threads =
+    findThread threadId threads
+        |> Maybe.andThen
+            (\thread ->
+                thread.messages
+                    |> List.filterMap
+                        (\msg ->
+                            case msg of
+                                AgentMessage rec ->
+                                    if rec.id == targetMsgId then
+                                        rec.proposal |> Maybe.map (\prop -> ( thread, prop ))
+
+                                    else
+                                        Nothing
+
+                                UserMessage _ ->
+                                    Nothing
+                        )
+                    |> List.head
+            )
+
+
+setProposalDecision : String -> String -> ProposalDecision -> List Thread -> List Thread
+setProposalDecision threadId targetMsgId decision threads =
+    List.map
+        (\thread ->
+            if thread.id == threadId then
+                { thread
+                    | messages =
+                        List.map
+                            (\msg ->
+                                case msg of
+                                    AgentMessage rec ->
+                                        if rec.id == targetMsgId then
+                                            AgentMessage
+                                                { rec
+                                                    | proposal =
+                                                        Maybe.map (\p -> { p | decision = decision }) rec.proposal
+                                                }
+
+                                        else
+                                            msg
+
+                                    UserMessage _ ->
+                                        msg
+                            )
+                            thread.messages
+                }
+
+            else
+                thread
+        )
+        threads
+
+
+clearMatchingRejection : String -> String -> Interaction -> Interaction
+clearMatchingRejection threadId targetMsgId interaction =
+    case interaction of
+        RejectingProposal rej ->
+            if rej.threadId == threadId && rej.messageId == targetMsgId then
+                NoInteraction
+
+            else
+                interaction
+
+        _ ->
+            interaction
+
+
+acceptProposal : String -> String -> SessionModel -> Result String ( SessionModel, Chunk )
+acceptProposal threadId targetMsgId session =
+    if session.turnState /= Idle then
+        Err "Cannot accept a proposal while an agent turn is in progress."
+
+    else
+        case findProposalMessage threadId targetMsgId session.threads of
+            Nothing ->
+                Err "Proposal not found."
+
+            Just ( thread, proposal ) ->
+                if proposal.decision /= ProposalPending then
+                    Err "Proposal has already been decided."
+
+                else
+                    case findChunk thread.chunkId session.chunks of
+                        Nothing ->
+                            Err "Target chunk not found."
+
+                        Just chunk ->
+                            let
+                                maybeEdit =
+                                    case ( proposal.change, evaluateProposal chunk thread.anchor proposal ) of
+                                        ( PatchChange _, PatchApplicable match ) ->
+                                            Ok
+                                                { chunkId = chunk.id
+                                                , nextBase = chunk.base
+                                                , nextCurrent = match.nextCurrent
+                                                }
+
+                                        ( ReplaceChunkChange rep, ReplaceApplicable ) ->
+                                            Ok
+                                                { chunkId = chunk.id
+                                                , nextBase = rep.base
+                                                , nextCurrent = rep.current
+                                                }
+
+                                        ( _, ProposalAmbiguous count ) ->
+                                            Err ("Proposed edit matched " ++ String.fromInt count ++ " places in this chunk.")
+
+                                        _ ->
+                                            Err "Proposed edit no longer matches the current chunk."
+                            in
+                            case maybeEdit of
+                                Err errMsg ->
+                                    Err errMsg
+
+                                Ok edit ->
+                                    case applyChunkEdit edit session of
+                                        Nothing ->
+                                            Err "Could not apply edit to chunk."
+
+                                        Just ( editedSession, updatedChunk ) ->
+                                            let
+                                                decidedThreads =
+                                                    setProposalDecision
+                                                        threadId
+                                                        targetMsgId
+                                                        (ProposalAccepted { appliedAtRev = updatedChunk.rev })
+                                                        editedSession.threads
+                                            in
+                                            Ok
+                                                ( { editedSession
+                                                    | threads = decidedThreads
+                                                    , interaction = clearMatchingRejection threadId targetMsgId editedSession.interaction
+                                                    , error = Nothing
+                                                  }
+                                                , updatedChunk
+                                                )
+
+
+startRejectProposal : String -> String -> SessionModel -> ( SessionModel, Bool )
+startRejectProposal threadId targetMsgId session =
+    if session.turnState /= Idle then
+        ( session, False )
+
+    else
+        case session.interaction of
+            RejectingProposal rej ->
+                if rej.threadId == threadId && rej.messageId == targetMsgId then
+                    ( session, True )
+
+                else if hasNonEmptyDraft session.interaction then
+                    ( guardActiveDraft session, True )
+
+                else
+                    ( { session
+                        | interaction =
+                            RejectingProposal
+                                { threadId = threadId
+                                , messageId = targetMsgId
+                                , reason = ""
+                                , draftGuardNotice = False
+                                }
+                      }
+                    , True
+                    )
+
+            _ ->
+                if hasNonEmptyDraft session.interaction then
+                    ( guardActiveDraft session, True )
+
+                else
+                    case findProposalMessage threadId targetMsgId session.threads of
+                        Just ( _, proposal ) ->
+                            if proposal.decision == ProposalPending then
+                                ( { session
+                                    | interaction =
+                                        RejectingProposal
+                                            { threadId = threadId
+                                            , messageId = targetMsgId
+                                            , reason = ""
+                                            , draftGuardNotice = False
+                                            }
+                                  }
+                                , True
+                                )
+
+                            else
+                                ( session, False )
+
+                        Nothing ->
+                            ( session, False )
+
+
+setRejectReason : String -> SessionModel -> SessionModel
+setRejectReason textValue session =
+    case session.interaction of
+        RejectingProposal rej ->
+            { session
+                | interaction =
+                    RejectingProposal
+                        { rej
+                            | reason = textValue
+                            , draftGuardNotice = False
+                        }
+            }
+
+        _ ->
+            session
+
+
+cancelRejectProposal : SessionModel -> SessionModel
+cancelRejectProposal session =
+    case session.interaction of
+        RejectingProposal _ ->
+            { session | interaction = NoInteraction }
+
+        _ ->
+            session
+
+
+submitRejectProposal : SessionModel -> ( SessionModel, Bool )
+submitRejectProposal session =
+    if session.turnState /= Idle then
+        ( session, False )
+
+    else
+        case session.interaction of
+            RejectingProposal rej ->
+                let
+                    trimmed =
+                        String.trim rej.reason
+                in
+                if String.isEmpty trimmed then
+                    ( session, False )
+
+                else
+                    case findProposalMessage rej.threadId rej.messageId session.threads of
+                        Just ( _, proposal ) ->
+                            if proposal.decision == ProposalPending then
+                                let
+                                    msgId =
+                                        "msg-" ++ String.fromInt session.nextMsgNum
+
+                                    userNote =
+                                        UserMessage { id = msgId, body = trimmed, sent = False }
+
+                                    decidedThreads =
+                                        setProposalDecision
+                                            rej.threadId
+                                            rej.messageId
+                                            (ProposalRejected { reason = trimmed })
+                                            session.threads
+                                            |> List.map
+                                                (\thread ->
+                                                    if thread.id == rej.threadId then
+                                                        { thread
+                                                            | messages = thread.messages ++ [ userNote ]
+                                                            , resolved = False
+                                                        }
+
+                                                    else
+                                                        thread
+                                                )
+                                in
+                                ( { session
+                                    | threads = decidedThreads
+                                    , nextMsgNum = session.nextMsgNum + 1
+                                    , collapsedThreads = Set.remove rej.threadId session.collapsedThreads
+                                    , interaction = NoInteraction
+                                  }
+                                , True
+                                )
+
+                            else
+                                ( { session | interaction = NoInteraction }, False )
+
+                        Nothing ->
+                            ( { session | interaction = NoInteraction }, False )
+
+            _ ->
+                ( session, False )
+
+
+requestProposalFix : String -> String -> SessionModel -> ( SessionModel, Bool )
+requestProposalFix threadId targetMsgId session =
+    if session.turnState /= Idle then
+        ( session, False )
+
+    else
+        case findProposalMessage threadId targetMsgId session.threads of
+            Just ( thread, proposal ) ->
+                if proposal.decision /= ProposalPending then
+                    ( session, False )
+
+                else
+                    case findChunk thread.chunkId session.chunks of
+                        Nothing ->
+                            ( session, False )
+
+                        Just chunk ->
+                            let
+                                maybeFixText =
+                                    case evaluateProposal chunk thread.anchor proposal of
+                                        ProposalOutdated ->
+                                            Just
+                                                ( "Outdated — requested updated proposal."
+                                                , "Your proposed edit could not be applied because it no longer matches the current chunk text. Please propose an updated edit against the current code."
+                                                )
+
+                                        ProposalAmbiguous count ->
+                                            Just
+                                                ( "Ambiguous (" ++ String.fromInt count ++ " matches) — requested more specific proposal."
+                                                , "Your proposed edit matched "
+                                                    ++ String.fromInt count
+                                                    ++ " places in this chunk. Please include a bit more surrounding context in `oldText` so it matches uniquely."
+                                                )
+
+                                        _ ->
+                                            Nothing
+                            in
+                            case maybeFixText of
+                                Nothing ->
+                                    ( session, False )
+
+                                Just ( rejectReason, userBody ) ->
+                                    let
+                                        msgId =
+                                            "msg-" ++ String.fromInt session.nextMsgNum
+
+                                        userNote =
+                                            UserMessage { id = msgId, body = userBody, sent = False }
+
+                                        updatedThreads =
+                                            setProposalDecision
+                                                threadId
+                                                targetMsgId
+                                                (ProposalRejected { reason = rejectReason })
+                                                session.threads
+                                                |> List.map
+                                                    (\t ->
+                                                        if t.id == threadId then
+                                                            { t
+                                                                | messages = t.messages ++ [ userNote ]
+                                                                , resolved = False
+                                                            }
+
+                                                        else
+                                                            t
+                                                    )
+                                    in
+                                    ( { session
+                                        | threads = updatedThreads
+                                        , nextMsgNum = session.nextMsgNum + 1
+                                        , collapsedThreads = Set.remove threadId session.collapsedThreads
+                                        , interaction = clearMatchingRejection threadId targetMsgId session.interaction
+                                      }
+                                    , True
+                                    )
+
+            Nothing ->
+                ( session, False )
+
+
+
+-- TURN LIFECYCLE & EVENTS
+
+
 setMessagesSent : Set String -> Bool -> List Thread -> List Thread
 setMessagesSent targetIds sentFlag threads =
     List.map
@@ -997,48 +1889,101 @@ applyEvents events session =
             case ev of
                 AgentResponseEvent seq payload ->
                     let
-                        existingIds =
-                            acc.threads |> List.map .id |> Set.fromList
+                        chunkRevs =
+                            acc.chunks
+                                |> List.map (\c -> ( c.id, c.rev ))
+                                |> Dict.fromList
 
-                        ( nextThreads, nextMsgNum, matchedIds ) =
+                        threadChunks =
+                            acc.threads
+                                |> List.map (\t -> ( t.id, t.chunkId ))
+                                |> Dict.fromList
+
+                        applied =
                             List.foldl
-                                (\reply ( threadsAcc, msgNumAcc, matchedAcc ) ->
-                                    if Set.member reply.threadId existingIds then
-                                        let
-                                            replyMsg =
-                                                AgentMessage
-                                                    { id = "msg-" ++ String.fromInt msgNumAcc
-                                                    , body = reply.body
-                                                    }
+                                (\reply foldAcc ->
+                                    case Dict.get reply.threadId threadChunks of
+                                        Just chunkId ->
+                                            let
+                                                currentRev =
+                                                    Dict.get chunkId chunkRevs |> Maybe.withDefault 0
 
-                                            patched =
-                                                List.map
-                                                    (\thread ->
-                                                        if thread.id == reply.threadId then
-                                                            { thread | messages = thread.messages ++ [ replyMsg ] }
+                                                ( maybeProposal, updatedPropNum ) =
+                                                    case reply.proposal of
+                                                        Just (PatchProposalInput patch) ->
+                                                            ( Just
+                                                                { id = "prop-" ++ String.fromInt foldAcc.nextProposalNum
+                                                                , change =
+                                                                    PatchChange
+                                                                        { oldText = normalizeNewlines patch.oldText
+                                                                        , newText = normalizeNewlines patch.newText
+                                                                        }
+                                                                , decision = ProposalPending
+                                                                }
+                                                            , foldAcc.nextProposalNum + 1
+                                                            )
 
-                                                        else
-                                                            thread
-                                                    )
-                                                    threadsAcc
-                                        in
-                                        ( patched, msgNumAcc + 1, Set.insert reply.threadId matchedAcc )
+                                                        Just (ReplaceChunkProposalInput rep) ->
+                                                            ( Just
+                                                                { id = "prop-" ++ String.fromInt foldAcc.nextProposalNum
+                                                                , change =
+                                                                    ReplaceChunkChange
+                                                                        { base = Maybe.map normalizeNewlines rep.base
+                                                                        , current = normalizeNewlines rep.current
+                                                                        , targetRev = currentRev
+                                                                        }
+                                                                , decision = ProposalPending
+                                                                }
+                                                            , foldAcc.nextProposalNum + 1
+                                                            )
 
-                                    else
-                                        ( threadsAcc, msgNumAcc, matchedAcc )
+                                                        Nothing ->
+                                                            ( Nothing, foldAcc.nextProposalNum )
+
+                                                replyMsg =
+                                                    AgentMessage
+                                                        { id = "msg-" ++ String.fromInt foldAcc.nextMsgNum
+                                                        , body = reply.body
+                                                        , proposal = maybeProposal
+                                                        }
+
+                                                patched =
+                                                    List.map
+                                                        (\thread ->
+                                                            if thread.id == reply.threadId then
+                                                                { thread | messages = thread.messages ++ [ replyMsg ] }
+
+                                                            else
+                                                                thread
+                                                        )
+                                                        foldAcc.threads
+                                            in
+                                            { threads = patched
+                                            , nextMsgNum = foldAcc.nextMsgNum + 1
+                                            , nextProposalNum = updatedPropNum
+                                            , matchedIds = Set.insert reply.threadId foldAcc.matchedIds
+                                            }
+
+                                        Nothing ->
+                                            foldAcc
                                 )
-                                ( acc.threads, acc.nextMsgNum, Set.empty )
+                                { threads = acc.threads
+                                , nextMsgNum = acc.nextMsgNum
+                                , nextProposalNum = acc.nextProposalNum
+                                , matchedIds = Set.empty
+                                }
                                 payload.responses
 
                         nextCollapsedThreads =
-                            Set.diff acc.collapsedThreads matchedIds
+                            Set.diff acc.collapsedThreads applied.matchedIds
 
                         nextPendingByThread =
-                            Set.foldl Dict.remove acc.pendingByThread matchedIds
+                            Set.foldl Dict.remove acc.pendingByThread applied.matchedIds
                     in
                     ( { acc
-                        | threads = nextThreads
-                        , nextMsgNum = nextMsgNum
+                        | threads = applied.threads
+                        , nextMsgNum = applied.nextMsgNum
+                        , nextProposalNum = applied.nextProposalNum
                         , collapsedThreads = nextCollapsedThreads
                         , pendingByThread = nextPendingByThread
                         , lastAppliedSeq = max acc.lastAppliedSeq seq
@@ -1068,7 +2013,7 @@ isRowSelected interaction chunkId ( side, lineNum ) =
                     LineAnchor info ->
                         info.side == side && lineNum >= info.startLine && lineNum <= info.endLine
 
-                    ChunkAnchor ->
+                    _ ->
                         False
 
             else
@@ -1078,6 +2023,9 @@ isRowSelected interaction chunkId ( side, lineNum ) =
             False
 
         ClosingComposer _ ->
+            False
+
+        RejectingProposal _ ->
             False
 
 
@@ -1102,6 +2050,9 @@ indexThreadsForChunk chunkId threads =
             else
                 case thread.anchor of
                     ChunkAnchor ->
+                        { acc | chunkThreads = acc.chunkThreads ++ [ thread ] }
+
+                    DetachedAnchor _ ->
                         { acc | chunkThreads = acc.chunkThreads ++ [ thread ] }
 
                     LineAnchor info ->

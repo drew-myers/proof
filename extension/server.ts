@@ -19,9 +19,24 @@ export interface AgentStatus {
   state: "idle" | "thinking";
 }
 
+export type ProposalInput =
+  | {
+      kind: "patch";
+      oldText: string;
+      newText: string;
+    }
+  | {
+      kind: "replace_chunk";
+      mode: ChunkMode;
+      before?: string;
+      after?: string;
+      content?: string;
+    };
+
 export interface ThreadReply {
   threadId: string;
   body: string;
+  proposal?: ProposalInput;
 }
 
 export interface AgentResponsePayload {

@@ -1172,6 +1172,215 @@ body {
   margin-top: 8px;
 }
 
+/* Chunk revision & anchor drift indicators */
+
+.chunk-rev-badge {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--accent);
+}
+
+.anchor-edited-badge {
+  font-family: var(--sans);
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.11em;
+  color: var(--muted);
+  border-left: 1px dotted var(--rule-mid);
+  padding-left: 7px;
+  margin-left: 2px;
+}
+
+.detached-quote {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  background: var(--page);
+  border-left: 1px dotted var(--del-border);
+}
+
+.detached-quote-label {
+  font-family: var(--sans);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--del-ink);
+  margin-bottom: 4px;
+}
+
+.detached-quote-code {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-soft);
+  white-space: pre;
+  overflow-x: auto;
+}
+
+/* Inline agent proposed edits */
+
+.proposal-card {
+  margin-top: 12px;
+  background: var(--page);
+  border-top: 1px solid var(--rule-mid);
+  border-bottom: 1px solid var(--rule-mid);
+}
+
+.proposal-card-decided {
+  border-top-color: var(--rule);
+  border-bottom-color: var(--rule);
+  opacity: 0.82;
+}
+
+.proposal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  border-bottom: 1px dotted var(--rule);
+  font-family: var(--sans);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.proposal-title {
+  color: var(--ink-soft);
+  font-weight: 600;
+}
+
+.proposal-status {
+  font-family: var(--sans);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+}
+
+.proposal-status-accepted {
+  color: var(--add-ink);
+}
+
+.proposal-status-rejected {
+  color: var(--muted);
+}
+
+.proposal-status-outdated {
+  color: var(--del-ink);
+}
+
+.proposal-diff-scroll {
+  max-height: 260px;
+  overflow: auto;
+}
+
+.proposal-diff-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.proposal-diff-marker {
+  width: 24px;
+  min-width: 24px;
+  text-align: center;
+  user-select: none;
+  color: var(--muted-light);
+  padding: 0 4px;
+  vertical-align: top;
+}
+
+.proposal-diff-code {
+  padding: 0 10px 0 4px;
+  vertical-align: top;
+}
+
+.proposal-diff-table .diff-added .proposal-diff-marker,
+.proposal-diff-table .diff-added .proposal-diff-code {
+  background: var(--add-bg);
+}
+
+.proposal-diff-table .diff-added .proposal-diff-marker {
+  color: var(--add-ink);
+}
+
+.proposal-diff-table .diff-removed .proposal-diff-marker,
+.proposal-diff-table .diff-removed .proposal-diff-code {
+  background: var(--del-bg);
+}
+
+.proposal-diff-table .diff-removed .proposal-diff-marker {
+  color: var(--del-ink);
+}
+
+.proposal-note {
+  padding: 10px 12px;
+  font-family: var(--serif);
+  font-style: italic;
+  font-size: 14px;
+  color: var(--ink-soft);
+}
+
+.proposal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px dotted var(--rule);
+}
+
+.proposal-reject-box {
+  padding: 10px 12px 0;
+  border-top: 1px dotted var(--rule);
+}
+
+.proposal-reject-box .proposal-actions {
+  padding: 8px 0;
+  border-top: none;
+}
+
+.proposal-guard-notice {
+  margin-bottom: 6px;
+}
+
+.proposal-mismatch-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-top: 1px dotted var(--rule);
+}
+
+.proposal-mismatch-footer .proposal-actions {
+  padding: 0;
+  border-top: none;
+}
+
+.proposal-mismatch-note {
+  font-family: var(--serif);
+  font-style: italic;
+  font-size: 13.5px;
+  color: var(--del-ink);
+}
+
+.btn-accept {
+  background: var(--add-bg);
+  color: var(--add-ink);
+  border-color: var(--add-ink);
+  font-weight: 600;
+}
+
+.btn-accept:hover:not(:disabled) {
+  background: var(--add-gutter);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .chunk-drawer,
   .chunk-chevron::before,

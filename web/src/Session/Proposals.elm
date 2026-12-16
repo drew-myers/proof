@@ -22,6 +22,7 @@ import Session.Model
         , findThread
         , guardActiveDraft
         , hasNonEmptyDraft
+        , isEditingChunk
         )
 
 
@@ -34,6 +35,9 @@ withPendingProposal :
 withPendingProposal threadId targetMsgId session fn =
     if session.turnState /= Idle then
         Err "Cannot act on a proposal while an agent turn is in progress."
+
+    else if isEditingChunk session.interaction then
+        Err "Apply (:wq) or cancel (:q!) your chunk edit before acting on proposals."
 
     else
         case findThread threadId session.threads of

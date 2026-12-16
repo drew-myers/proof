@@ -28,13 +28,14 @@ import Session.Model
         , findThread
         , guardActiveDraft
         , hasNonEmptyDraft
+        , isEditingChunk
         )
 import Set
 
 
 revealActiveDraftGuard : SessionModel -> SessionModel
 revealActiveDraftGuard session =
-    if hasNonEmptyDraft session.interaction then
+    if isEditingChunk session.interaction || hasNonEmptyDraft session.interaction then
         let
             guarded =
                 guardActiveDraft session
@@ -46,6 +47,9 @@ revealActiveDraftGuard session =
 
                     RejectingProposal _ ->
                         "Submit or cancel your rejection note before finishing."
+
+                    EditingChunk _ ->
+                        "Apply (:wq) or cancel (:q!) your chunk edit before finishing."
 
                     _ ->
                         "Add or clear your unsaved reply draft before finishing."

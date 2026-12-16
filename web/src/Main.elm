@@ -14,6 +14,7 @@ import Process
 import Prompt
 import Session
 import Session.Composer as Composer
+import Session.Editor as Editor
 import Session.Model
     exposing
         ( InitPayload
@@ -25,6 +26,7 @@ import Session.Model
         , countPendingMessages
         , hasEditedChunks
         , hasUnsavedDrafts
+        , isEditingChunk
         )
 import Session.Proposals as Proposals
 import Session.Turn as Turn
@@ -61,6 +63,9 @@ port highlightsReady : (Encode.Value -> msg) -> Sub msg
 
 
 port setTheme : String -> Cmd msg
+
+
+port loadHelixEditor : () -> Cmd msg
 
 
 port systemThemeChanged : (Bool -> msg) -> Sub msg
@@ -217,7 +222,7 @@ update msg model =
             if session.turnState /= Idle || isSubmittingClose closeFlow then
                 ( model, Cmd.none )
 
-            else if hasUnsavedDrafts session then
+            else if isEditingChunk session.interaction || hasUnsavedDrafts session then
                 ( { model | phase = Ready NotClosing (Composer.revealActiveDraftGuard session) }
                 , Cmd.none
                 )
@@ -245,7 +250,7 @@ update msg model =
             if session.turnState /= Idle || isSubmittingClose closeFlow then
                 ( model, Cmd.none )
 
-            else if List.isEmpty session.threads && not (hasUnsavedDrafts session) && not (hasEditedChunks session) then
+            else if List.isEmpty session.threads && not (hasUnsavedDrafts session) && not (hasEditedChunks session) && not (isEditingChunk session.interaction) then
                 ( { model | phase = Ready SubmittingDiscard { session | error = Nothing } }
                 , postDiscard
                 )
@@ -474,6 +479,38 @@ updateViewMsg viewMsg session =
         ViewMsg.RequestProposalFix threadId msgId ->
             ( Proposals.requestProposalFix threadId msgId session, Cmd.none )
 
+        ViewMsg.StartEditChunk chunkId ->
+            let
+                ( nextSession, didOpen ) =
+                    Editor.startEditChunk chunkId session
+            in
+            ( nextSession
+            , if didOpen then
+                loadHelixEditor ()
+
+              else
+                Cmd.none
+            )
+
+        ViewMsg.SetEditDirty chunkId dirty ->
+            ( Editor.setEditDirty chunkId dirty session, Cmd.none )
+
+        ViewMsg.CancelEditChunk chunkId ->
+            ( Editor.cancelEditChunk chunkId session, Cmd.none )
+
+        ViewMsg.CommitEditChunk chunkId rawText ->
+            case Editor.commitEditChunk chunkId rawText session of
+                Ok ( nextSession, Just updatedChunk ) ->
+                    ( nextSession
+                    , requestHighlights (WireCodec.encodeHighlightJobs [ updatedChunk ])
+                    )
+
+                Ok ( nextSession, Nothing ) ->
+                    ( nextSession, Cmd.none )
+
+                Err errMsg ->
+                    ( { session | error = Just errMsg }, Cmd.none )
+
 
 startAgentTurn : SessionModel -> ( SessionModel, Cmd Msg )
 startAgentTurn session =
@@ -544,7 +581,7 @@ subscriptions model =
                             Sub.none
 
                 shortcutSub =
-                    if isSubmittingClose closeFlow || session.turnState /= Idle then
+                    if isSubmittingClose closeFlow || session.turnState /= Idle || isEditingChunk session.interaction then
                         Sub.none
 
                     else
@@ -690,6 +727,7 @@ view model =
                         , isDark = model.isDark
                         , pendingCount = countPendingMessages session.threads
                         , turnBusy = session.turnState /= Idle
+                        , isEditing = isEditingChunk session.interaction
                         , isClosing = isSubmittingClose closeFlow
                         , confirmingDiscard = closeFlow == ConfirmingDiscard
                         , submittingFinish = closeFlow == SubmittingFinish

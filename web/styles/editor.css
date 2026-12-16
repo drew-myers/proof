@@ -1,0 +1,75 @@
+/* Inline Helix / CodeMirror editor */
+
+.chunk-action-slot-inner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.helix-editor-frame {
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+  background: var(--page);
+}
+
+.helix-guard-banner {
+  padding: 6px 12px;
+  background: var(--tint);
+  border-bottom: 1px dotted var(--rule-mid);
+}
+
+.helix-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 12px;
+  background: var(--tint);
+  border-bottom: 1px dotted var(--rule-mid);
+  font-family: var(--sans);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.helix-hints {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+
+.helix-kicker {
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--accent);
+}
+
+.helix-hints code {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-soft);
+}
+
+.helix-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.helix-notice {
+  font-family: var(--serif);
+  font-style: italic;
+  font-size: 13px;
+  color: var(--ink-soft);
+  margin-right: 4px;
+}
+
+.helix-cm-host {
+  min-height: 160px;
+}
+
+.helix-cm-host .cm-editor {
+  background: var(--page);
+}

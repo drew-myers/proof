@@ -12,6 +12,7 @@ build *FLAGS:
     mkdir -p web/dist
     cd web && elm make src/Main.elm {{FLAGS}} --output=dist/elm.js
     esbuild web/src/bridge.ts --bundle --format=iife --outfile=web/dist/bridge.js
+    esbuild web/src/helix-editor.ts --bundle --format=esm --outfile=web/dist/helix-editor.js
     cp web/index.html web/dist/index.html
     esbuild web/styles/main.css --bundle --outfile=web/dist/style.css
     cp web/favicon.svg web/dist/favicon.svg
@@ -21,6 +22,7 @@ build-release:
     mkdir -p web/dist
     cd web && elm make src/Main.elm --optimize --output=dist/elm.js
     esbuild web/src/bridge.ts --bundle --minify --format=iife --outfile=web/dist/bridge.js
+    esbuild web/src/helix-editor.ts --bundle --minify --format=esm --outfile=web/dist/helix-editor.js
     cp web/index.html web/dist/index.html
     esbuild web/styles/main.css --bundle --minify --outfile=web/dist/style.css
     cp web/favicon.svg web/dist/favicon.svg
@@ -39,7 +41,7 @@ fmt-check:
 
 # Run TypeScript typechecks on web bridge and server modules
 typecheck:
-    tsc --noEmit --strict --target es2022 --module esnext --moduleResolution bundler --lib es2022,dom web/src/bridge.ts web/src/highlight.ts
+    tsc --noEmit --strict --target es2022 --module esnext --moduleResolution bundler --lib es2022,dom web/src/bridge.ts web/src/highlight.ts web/src/helix-editor.ts web/src/helix-languages.ts
     tsc --noEmit --strict --target es2022 --module nodenext --moduleResolution nodenext --allowImportingTsExtensions --skipLibCheck --typeRoots web/node_modules/@types --types node extension/server.ts extension/demo.ts
     esbuild extension/index.ts --bundle --platform=node --format=esm --external:@earendil-works/pi-coding-agent --external:typebox --outfile=/dev/null
 

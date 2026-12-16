@@ -22,13 +22,14 @@ import Session.Model
         , Thread
         , TurnState(..)
         , hasUnsentUserMessage
+        , isEditingChunk
         )
 import Set exposing (Set)
 
 
 prepareTurn : SessionModel -> Maybe PreparedTurn
 prepareTurn session =
-    if session.turnState /= Idle then
+    if session.turnState /= Idle || isEditingChunk session.interaction then
         Nothing
 
     else

@@ -24,6 +24,7 @@ module Session.Model exposing
     , hasNonEmptyDraft
     , hasUnsavedDrafts
     , hasUnsentUserMessage
+    , isEditingChunk
     , isUnsentUserMessage
     , messageId
     )
@@ -92,6 +93,12 @@ type Interaction
         { threadId : String
         , messageId : String
         , reason : String
+        , draftGuardNotice : Bool
+        }
+    | EditingChunk
+        { chunkId : String
+        , baseRev : Int
+        , dirty : Bool
         , draftGuardNotice : Bool
         }
 
@@ -236,6 +243,16 @@ countPendingMessages threads =
         |> List.length
 
 
+isEditingChunk : Interaction -> Bool
+isEditingChunk interaction =
+    case interaction of
+        EditingChunk _ ->
+            True
+
+        _ ->
+            False
+
+
 hasNonEmptyDraft : Interaction -> Bool
 hasNonEmptyDraft interaction =
     case interaction of
@@ -244,6 +261,9 @@ hasNonEmptyDraft interaction =
 
         RejectingProposal rej ->
             not (String.isEmpty (String.trim rej.reason))
+
+        EditingChunk ed ->
+            ed.dirty
 
         _ ->
             False
@@ -290,6 +310,12 @@ guardActiveDraft session =
                 | interaction = RejectingProposal { rej | draftGuardNotice = True }
                 , collapsedChunks = nextCollapsedChunks
                 , collapsedThreads = Set.remove rej.threadId session.collapsedThreads
+            }
+
+        EditingChunk ed ->
+            { session
+                | interaction = EditingChunk { ed | draftGuardNotice = True }
+                , collapsedChunks = Set.remove ed.chunkId session.collapsedChunks
             }
 
         _ ->

@@ -81,6 +81,7 @@ const STATIC_ASSETS: Record<string, { file: string; contentType: string }> = {
   "/index.html": { file: "index.html", contentType: "text/html; charset=utf-8" },
   "/elm.js": { file: "elm.js", contentType: "application/javascript; charset=utf-8" },
   "/bridge.js": { file: "bridge.js", contentType: "application/javascript; charset=utf-8" },
+  "/helix-editor.js": { file: "helix-editor.js", contentType: "application/javascript; charset=utf-8" },
   "/style.css": { file: "style.css", contentType: "text/css; charset=utf-8" },
   "/favicon.svg": { file: "favicon.svg", contentType: "image/svg+xml" },
 };

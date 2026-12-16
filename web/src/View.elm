@@ -10,12 +10,14 @@ import Array exposing (Array)
 import Chunk exposing (Chunk, ChunkHighlights, SyntaxToken)
 import Dict
 import Diff exposing (DiffLine(..))
-import Html exposing (Html, button, code, col, colgroup, div, h1, header, pre, section, span, table, td, text, tr)
-import Html.Attributes exposing (attribute, class, classList, colspan, disabled, tabindex, title, type_)
-import Html.Events exposing (onClick, onMouseEnter)
+import Html exposing (Html, button, code, col, colgroup, div, h1, header, node, pre, section, span, table, td, text, tr)
+import Html.Attributes exposing (attribute, class, classList, colspan, disabled, property, tabindex, title, type_)
+import Html.Events exposing (on, onClick, onMouseEnter)
 import Html.Keyed as Keyed
 import Html.Lazy as Lazy
-import Session.Model exposing (SessionModel, TurnState(..), countPendingMessages)
+import Json.Decode as Decode
+import Json.Encode as Encode
+import Session.Model exposing (Interaction(..), SessionModel, TurnState(..), countPendingMessages)
 import Session.Placement as Placement exposing (ChunkPlacement)
 import Set
 import Svg
@@ -30,6 +32,7 @@ type alias TopbarConfig msg =
     , isDark : Bool
     , pendingCount : Int
     , turnBusy : Bool
+    , isEditing : Bool
     , isClosing : Bool
     , confirmingDiscard : Bool
     , submittingFinish : Bool
@@ -136,9 +139,9 @@ viewTopbar cfg =
                     , class "btn btn-primary"
                     , classList
                         [ ( "btn-busy", cfg.turnBusy )
-                        , ( "btn-ready", not isBusy && cfg.pendingCount > 0 )
+                        , ( "btn-ready", not isBusy && not cfg.isEditing && cfg.pendingCount > 0 )
                         ]
-                    , disabled (isBusy || cfg.pendingCount == 0)
+                    , disabled (isBusy || cfg.isEditing || cfg.pendingCount == 0)
                     , title "Send to agent (Cmd/Ctrl+Shift+Enter)"
                     , onClick cfg.onTriggerAgentTurn
                     ]
@@ -384,8 +387,69 @@ viewChunk session index chunk =
                         else
                             Nothing
                     )
+
+        activeEdit =
+            case session.interaction of
+                EditingChunk ed ->
+                    if ed.chunkId == chunk.id then
+                        Just ed
+
+                    else
+                        Nothing
+
+                _ ->
+                    Nothing
+
+        isTurnBusy =
+            session.turnState /= Idle
+
+        tabIdx =
+            if isCollapsed then
+                -1
+
+            else
+                0
+
+        drawerBody =
+            case activeEdit of
+                Just ed ->
+                    [ viewHelixEditor session.sessionId chunk ed ]
+
+                Nothing ->
+                    [ topDrawer
+                    , div [ class "diff-scroll" ]
+                        [ table [ class ("diff-table diff-table-" ++ modeLabel) ]
+                            [ colgroup []
+                                (if isDiff then
+                                    [ col [ class "col-num" ] []
+                                    , col [ class "col-num" ] []
+                                    , col [ class "col-marker" ] []
+                                    , col [ class "col-code" ] []
+                                    ]
+
+                                 else
+                                    [ col [ class "col-num" ] []
+                                    , col [ class "col-marker" ] []
+                                    , col [ class "col-code" ] []
+                                    ]
+                                )
+                            , Keyed.node "tbody"
+                                []
+                                (List.concatMap
+                                    (viewDiffRow session chunk isDiff placement maybeHighlights)
+                                    chunk.lines
+                                )
+                            ]
+                        ]
+                    ]
     in
-    section [ class ("chunk-card chunk-" ++ modeLabel), classList [ ( "chunk-collapsed", isCollapsed ) ] ]
+    section
+        [ class ("chunk-card chunk-" ++ modeLabel)
+        , classList
+            [ ( "chunk-collapsed", isCollapsed )
+            , ( "chunk-editing", activeEdit /= Nothing )
+            ]
+        ]
         [ div [ class "chunk-header" ]
             [ button
                 [ type_ "button"
@@ -411,13 +475,23 @@ viewChunk session index chunk =
                         [ button
                             [ type_ "button"
                             , class "btn btn-subtle chunk-action-btn"
-                            , tabindex
-                                (if isCollapsed then
-                                    -1
+                            , tabindex tabIdx
+                            , disabled (isTurnBusy || activeEdit /= Nothing)
+                            , title "Edit chunk inline with Helix keybindings"
+                            , onClick (StartEditChunk chunk.id)
+                            ]
+                            [ text
+                                (if activeEdit /= Nothing then
+                                    "Editing"
 
                                  else
-                                    0
+                                    "Edit"
                                 )
+                            ]
+                        , button
+                            [ type_ "button"
+                            , class "btn btn-subtle chunk-action-btn"
+                            , tabindex tabIdx
                             , onClick (OpenChunkComment chunk.id)
                             ]
                             [ text "+ Note on chunk" ]
@@ -426,34 +500,35 @@ viewChunk session index chunk =
                 ]
             ]
         , div ([ class "chunk-drawer" ] ++ inertAttr isCollapsed)
-            [ div [ class "chunk-drawer-inner" ]
-                [ topDrawer
-                , div [ class "diff-scroll" ]
-                    [ table [ class ("diff-table diff-table-" ++ modeLabel) ]
-                        [ colgroup []
-                            (if isDiff then
-                                [ col [ class "col-num" ] []
-                                , col [ class "col-num" ] []
-                                , col [ class "col-marker" ] []
-                                , col [ class "col-code" ] []
-                                ]
+            [ div [ class "chunk-drawer-inner" ] drawerBody ]
+        ]
 
-                             else
-                                [ col [ class "col-num" ] []
-                                , col [ class "col-marker" ] []
-                                , col [ class "col-code" ] []
-                                ]
-                            )
-                        , Keyed.node "tbody"
-                            []
-                            (List.concatMap
-                                (viewDiffRow session chunk isDiff placement maybeHighlights)
-                                chunk.lines
-                            )
-                        ]
-                    ]
-                ]
+
+viewHelixEditor :
+    String
+    -> Chunk
+    -> { chunkId : String, baseRev : Int, dirty : Bool, draftGuardNotice : Bool }
+    -> Html Msg
+viewHelixEditor sessionId chunk ed =
+    div [ class "helix-editor-frame" ]
+        [ if ed.draftGuardNotice then
+            div [ class "helix-guard-banner" ]
+                [ span [ class "pending-badge" ] [ text "Apply (:wq) or cancel (:q!) this edit first" ] ]
+
+          else
+            text ""
+        , node "helix-editor"
+            [ attribute "data-session-id" sessionId
+            , attribute "data-chunk-id" chunk.id
+            , attribute "data-base-rev" (String.fromInt ed.baseRev)
+            , attribute "data-title" chunk.title
+            , attribute "data-language" (Maybe.withDefault "" chunk.language)
+            , property "initialDoc" (Encode.string chunk.current)
+            , on "helix-dirty" (Decode.at [ "detail" ] Decode.bool |> Decode.map (SetEditDirty chunk.id))
+            , on "helix-commit" (Decode.at [ "detail" ] Decode.string |> Decode.map (CommitEditChunk chunk.id))
+            , on "helix-cancel" (Decode.succeed (CancelEditChunk chunk.id))
             ]
+            []
         ]
 
 

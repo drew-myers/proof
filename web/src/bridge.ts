@@ -16,6 +16,7 @@ interface ElmPorts {
   highlightsReady: { send(payload: unknown): void };
   setTheme: { subscribe(cb: (theme: string) => void): void };
   systemThemeChanged: { send(isDark: boolean): void };
+  loadHelixEditor: { subscribe(cb: () => void): void };
 }
 
 declare global {
@@ -81,9 +82,33 @@ app.ports.saveState.subscribe(({ sessionId: id, payload }) => {
 app.ports.clearState.subscribe((id) => {
   try {
     window.localStorage.removeItem(`proof:${id}`);
+    const draftPrefix = `proof:draft:${id}:`;
+    const toRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const key = window.localStorage.key(i);
+      if (key && key.startsWith(draftPrefix)) {
+        toRemove.push(key);
+      }
+    }
+    for (const key of toRemove) {
+      window.localStorage.removeItem(key);
+    }
   } catch (err) {
     console.error("Failed to clear proof state:", err);
   }
+});
+
+let helixBundlePromise: Promise<unknown> | null = null;
+
+app.ports.loadHelixEditor.subscribe(() => {
+  if (window.customElements.get("helix-editor") || helixBundlePromise) {
+    return;
+  }
+  const bundleUrl = "/helix-editor.js";
+  helixBundlePromise = import(bundleUrl).catch((err) => {
+    helixBundlePromise = null;
+    console.error("Failed to load Helix editor bundle:", err);
+  });
 });
 
 app.ports.setTheme.subscribe((theme) => {

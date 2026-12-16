@@ -25,3 +25,7 @@ type Msg
     | CancelRejectProposal
     | DismissProposal String String
     | RequestProposalFix String String
+    | StartEditChunk String
+    | SetEditDirty String Bool
+    | CommitEditChunk String String
+    | CancelEditChunk String

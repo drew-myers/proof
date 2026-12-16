@@ -35,6 +35,8 @@ import Session
         , TurnState(..)
         )
 import Set
+import Svg
+import Svg.Attributes as SvgAttr
 import Task
 import Time
 
@@ -65,6 +67,12 @@ port requestHighlights : Encode.Value -> Cmd msg
 port highlightsReady : (Encode.Value -> msg) -> Sub msg
 
 
+port setTheme : String -> Cmd msg
+
+
+port systemThemeChanged : (Bool -> msg) -> Sub msg
+
+
 
 -- MODEL
 
@@ -76,25 +84,41 @@ type CloseFlow
     | SubmittingDiscard
 
 
-type Model
+type Phase
     = Loading { saved : Maybe PersistedState, storageCorrupt : Bool }
     | LoadFailed String
     | Ready CloseFlow SessionModel
     | Finished { title : String, discarded : Bool }
 
 
+type alias Model =
+    { isDark : Bool
+    , phase : Phase
+    }
+
+
 init : Encode.Value -> ( Model, Cmd Msg )
 init flags =
     let
+        isDark =
+            Decode.decodeValue (Decode.field "isDark" Decode.bool) flags
+                |> Result.withDefault False
+
+        savedRaw =
+            Decode.decodeValue (Decode.field "savedState" Decode.value) flags
+                |> Result.withDefault Encode.null
+
         ( saved, storageCorrupt ) =
-            case Codec.decodePersistedState flags of
+            case Codec.decodePersistedState savedRaw of
                 Ok maybePersisted ->
                     ( maybePersisted, False )
 
                 Err _ ->
                     ( Nothing, True )
     in
-    ( Loading { saved = saved, storageCorrupt = storageCorrupt }
+    ( { isDark = isDark
+      , phase = Loading { saved = saved, storageCorrupt = storageCorrupt }
+      }
     , fetchInit
     )
 
@@ -131,6 +155,8 @@ type Msg
     | CancelDiscard
     | ConfirmDiscard
     | DiscardPosted (Result Http.Error ())
+    | ToggleTheme
+    | SystemThemeChanged Bool
     | DismissError
     | NoOp
 
@@ -141,7 +167,28 @@ type Msg
 
 update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
-    case ( msg, model ) of
+    case ( msg, model.phase ) of
+        ( ToggleTheme, _ ) ->
+            let
+                nextDark =
+                    not model.isDark
+
+                themeName =
+                    if nextDark then
+                        "dark"
+
+                    else
+                        "light"
+            in
+            ( { model | isDark = nextDark }
+            , setTheme themeName
+            )
+
+        ( SystemThemeChanged isDark, _ ) ->
+            ( { model | isDark = isDark }
+            , Cmd.none
+            )
+
         ( InitLoaded (Ok payload), Loading boot ) ->
             let
                 session =
@@ -154,7 +201,7 @@ update msg model =
                     else
                         persistSession session
             in
-            ( Ready NotClosing session
+            ( { model | phase = Ready NotClosing session }
             , Cmd.batch
                 [ persistCmd
                 , requestHighlights (Codec.encodeHighlightJobs session.chunks)
@@ -162,7 +209,7 @@ update msg model =
             )
 
         ( InitLoaded (Err err), Loading _ ) ->
-            ( LoadFailed (httpErrorToString err)
+            ( { model | phase = LoadFailed (httpErrorToString err) }
             , Cmd.none
             )
 
@@ -184,17 +231,17 @@ update msg model =
                     finishPrompt =
                         Prompt.buildFinishPrompt session
                 in
-                ( Ready SubmittingFinish { session | error = Nothing }
+                ( { model | phase = Ready SubmittingFinish { session | error = Nothing } }
                 , postFinish finishPrompt
                 )
 
         ( FinishPosted (Ok ()), Ready _ session ) ->
-            ( Finished { title = session.title, discarded = False }
+            ( { model | phase = Finished { title = session.title, discarded = False } }
             , clearState session.sessionId
             )
 
         ( FinishPosted (Err err), Ready _ session ) ->
-            ( Ready NotClosing { session | error = Just ("Failed to finalize review: " ++ httpErrorToString err) }
+            ( { model | phase = Ready NotClosing { session | error = Just ("Failed to finalize review: " ++ httpErrorToString err) } }
             , Cmd.none
             )
 
@@ -203,28 +250,28 @@ update msg model =
                 ( model, Cmd.none )
 
             else if List.isEmpty session.threads then
-                ( Ready SubmittingDiscard { session | error = Nothing }
+                ( { model | phase = Ready SubmittingDiscard { session | error = Nothing } }
                 , postDiscard
                 )
 
             else
-                ( Ready ConfirmingDiscard session, Cmd.none )
+                ( { model | phase = Ready ConfirmingDiscard session }, Cmd.none )
 
         ( CancelDiscard, Ready _ session ) ->
-            ( Ready NotClosing session, Cmd.none )
+            ( { model | phase = Ready NotClosing session }, Cmd.none )
 
         ( ConfirmDiscard, Ready _ session ) ->
-            ( Ready SubmittingDiscard { session | error = Nothing }
+            ( { model | phase = Ready SubmittingDiscard { session | error = Nothing } }
             , postDiscard
             )
 
         ( DiscardPosted (Ok ()), Ready _ session ) ->
-            ( Finished { title = session.title, discarded = True }
+            ( { model | phase = Finished { title = session.title, discarded = True } }
             , clearState session.sessionId
             )
 
         ( DiscardPosted (Err err), Ready _ session ) ->
-            ( Ready NotClosing { session | error = Just ("Failed to discard session: " ++ httpErrorToString err) }
+            ( { model | phase = Ready NotClosing { session | error = Just ("Failed to discard session: " ++ httpErrorToString err) } }
             , Cmd.none
             )
 
@@ -233,7 +280,7 @@ update msg model =
                 ( nextSession, cmd ) =
                     updateSession msg session
             in
-            ( Ready closeFlow nextSession, cmd )
+            ( { model | phase = Ready closeFlow nextSession }, cmd )
 
 
 updateSession : Msg -> SessionModel -> ( SessionModel, Cmd Msg )
@@ -489,6 +536,12 @@ updateSession msg session =
         DiscardPosted _ ->
             ( session, Cmd.none )
 
+        ToggleTheme ->
+            ( session, Cmd.none )
+
+        SystemThemeChanged _ ->
+            ( session, Cmd.none )
+
 
 startAgentTurn : SessionModel -> ( SessionModel, Cmd Msg )
 startAgentTurn session =
@@ -524,7 +577,11 @@ persistSession session =
 
 subscriptions : Model -> Sub Msg
 subscriptions model =
-    case model of
+    let
+        themeSub =
+            systemThemeChanged SystemThemeChanged
+    in
+    case model.phase of
         Ready _ session ->
             let
                 pollSub =
@@ -560,10 +617,10 @@ subscriptions model =
                             |> Decode.andThen identity
                         )
             in
-            Sub.batch [ pollSub, dragSub, shortcutSub, highlightsReady HighlightsReceived ]
+            Sub.batch [ themeSub, pollSub, dragSub, shortcutSub, highlightsReady HighlightsReceived ]
 
         _ ->
-            Sub.none
+            themeSub
 
 
 
@@ -644,7 +701,7 @@ httpErrorToString err =
 
 view : Model -> Browser.Document Msg
 view model =
-    case model of
+    case model.phase of
         Loading _ ->
             { title = "proof"
             , body =
@@ -776,7 +833,8 @@ view model =
                                 , h1 [ class "session-title" ] [ text session.title ]
                                 ]
                             , div [ class "topbar-right" ]
-                                [ discardControl
+                                [ viewThemeToggle model.isDark
+                                , discardControl
                                 , button
                                     [ type_ "button"
                                     , class "btn btn-finish"
@@ -818,6 +876,62 @@ view model =
                     ]
                 ]
             }
+
+
+viewThemeToggle : Bool -> Html Msg
+viewThemeToggle isDark =
+    let
+        label =
+            if isDark then
+                "Switch to light mode"
+
+            else
+                "Switch to dark mode"
+
+        icon =
+            if isDark then
+                Svg.svg
+                    [ SvgAttr.width "15"
+                    , SvgAttr.height "15"
+                    , SvgAttr.viewBox "0 0 24 24"
+                    , SvgAttr.fill "none"
+                    , SvgAttr.stroke "currentColor"
+                    , SvgAttr.strokeWidth "1.75"
+                    , SvgAttr.strokeLinecap "round"
+                    , SvgAttr.strokeLinejoin "round"
+                    ]
+                    [ Svg.circle [ SvgAttr.cx "12", SvgAttr.cy "12", SvgAttr.r "4.2" ] []
+                    , Svg.line [ SvgAttr.x1 "12", SvgAttr.y1 "2.5", SvgAttr.x2 "12", SvgAttr.y2 "5" ] []
+                    , Svg.line [ SvgAttr.x1 "12", SvgAttr.y1 "19", SvgAttr.x2 "12", SvgAttr.y2 "21.5" ] []
+                    , Svg.line [ SvgAttr.x1 "4.93", SvgAttr.y1 "4.93", SvgAttr.x2 "6.7", SvgAttr.y2 "6.7" ] []
+                    , Svg.line [ SvgAttr.x1 "17.3", SvgAttr.y1 "17.3", SvgAttr.x2 "19.07", SvgAttr.y2 "19.07" ] []
+                    , Svg.line [ SvgAttr.x1 "2.5", SvgAttr.y1 "12", SvgAttr.x2 "5", SvgAttr.y2 "12" ] []
+                    , Svg.line [ SvgAttr.x1 "19", SvgAttr.y1 "12", SvgAttr.x2 "21.5", SvgAttr.y2 "12" ] []
+                    , Svg.line [ SvgAttr.x1 "4.93", SvgAttr.y1 "19.07", SvgAttr.x2 "6.7", SvgAttr.y2 "17.3" ] []
+                    , Svg.line [ SvgAttr.x1 "17.3", SvgAttr.y1 "6.7", SvgAttr.x2 "19.07", SvgAttr.y2 "4.93" ] []
+                    ]
+
+            else
+                Svg.svg
+                    [ SvgAttr.width "15"
+                    , SvgAttr.height "15"
+                    , SvgAttr.viewBox "0 0 24 24"
+                    , SvgAttr.fill "none"
+                    , SvgAttr.stroke "currentColor"
+                    , SvgAttr.strokeWidth "1.75"
+                    , SvgAttr.strokeLinecap "round"
+                    , SvgAttr.strokeLinejoin "round"
+                    ]
+                    [ Svg.path [ SvgAttr.d "M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a6.8 6.8 0 0 0 11 11z" ] [] ]
+    in
+    button
+        [ type_ "button"
+        , class "btn btn-theme"
+        , title label
+        , Html.Attributes.attribute "aria-label" label
+        , onClick ToggleTheme
+        ]
+        [ icon ]
 
 
 viewBanners : SessionModel -> Html Msg

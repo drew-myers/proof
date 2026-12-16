@@ -14,6 +14,8 @@ interface ElmPorts {
   clearState: { subscribe(cb: (sessionId: string) => void): void };
   requestHighlights: { subscribe(cb: (jobs: HighlightJob[]) => void): void };
   highlightsReady: { send(payload: unknown): void };
+  setTheme: { subscribe(cb: (theme: string) => void): void };
+  systemThemeChanged: { send(isDark: boolean): void };
 }
 
 declare global {
@@ -25,6 +27,25 @@ declare global {
     };
   }
 }
+
+function readStoredTheme(): "light" | "dark" | null {
+  try {
+    const val = window.localStorage.getItem("proof:theme");
+    if (val === "light" || val === "dark") {
+      return val;
+    }
+  } catch {
+    // Ignore storage access errors.
+  }
+  return null;
+}
+
+const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
+const storedTheme = readStoredTheme();
+if (storedTheme) {
+  document.documentElement.dataset.theme = storedTheme;
+}
+const initialDark = storedTheme ? storedTheme === "dark" : darkMedia.matches;
 
 const sessionId = new URLSearchParams(window.location.search).get("session");
 let savedState: unknown = null;
@@ -41,7 +62,12 @@ if (sessionId) {
   }
 }
 
-const app = window.Elm.Main.init({ flags: savedState });
+const app = window.Elm.Main.init({
+  flags: {
+    savedState,
+    isDark: initialDark,
+  },
+});
 
 app.ports.saveState.subscribe(({ sessionId: id, payload }) => {
   try {
@@ -56,6 +82,23 @@ app.ports.clearState.subscribe((id) => {
     window.localStorage.removeItem(`proof:${id}`);
   } catch (err) {
     console.error("Failed to clear proof state:", err);
+  }
+});
+
+app.ports.setTheme.subscribe((theme) => {
+  if (theme === "light" || theme === "dark") {
+    document.documentElement.dataset.theme = theme;
+    try {
+      window.localStorage.setItem("proof:theme", theme);
+    } catch {
+      // Ignore storage access errors.
+    }
+  }
+});
+
+darkMedia.addEventListener("change", (ev) => {
+  if (!document.documentElement.dataset.theme) {
+    app.ports.systemThemeChanged.send(ev.matches);
   }
 });
 

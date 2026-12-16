@@ -8,6 +8,8 @@ export type ChunkMode = "diff" | "new";
 export interface ChunkInput {
   id: string;
   title: string;
+  language?: string;
+  mode: ChunkMode;
   mode: ChunkMode;
   before?: string;
   after?: string;
@@ -64,6 +66,7 @@ const STATIC_ASSETS: Record<string, { file: string; contentType: string }> = {
   "/": { file: "index.html", contentType: "text/html; charset=utf-8" },
   "/index.html": { file: "index.html", contentType: "text/html; charset=utf-8" },
   "/elm.js": { file: "elm.js", contentType: "application/javascript; charset=utf-8" },
+  "/bridge.js": { file: "bridge.js", contentType: "application/javascript; charset=utf-8" },
   "/style.css": { file: "style.css", contentType: "text/css; charset=utf-8" },
   "/favicon.svg": { file: "favicon.svg", contentType: "image/svg+xml" },
 };

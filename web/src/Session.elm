@@ -3,6 +3,7 @@ module Session exposing
     , AgentStatus(..)
     , Anchor(..)
     , Chunk
+    , ChunkHighlights
     , InitPayload
     , Interaction(..)
     , Message(..)
@@ -10,11 +11,13 @@ module Session exposing
     , SessionEvent(..)
     , SessionModel
     , StatusPayload
+    , SyntaxToken
     , Thread
     , ThreadReply
     , TurnState(..)
     , addReply
     , applyEvents
+    , applyHighlights
     , cancelComposer
     , chunkLines
     , confirmTurnSent
@@ -42,6 +45,7 @@ module Session exposing
     , updateReplyDraft
     )
 
+import Array exposing (Array)
 import Dict exposing (Dict)
 import Diff exposing (DiffLine(..), Side(..))
 import Set exposing (Set)
@@ -72,9 +76,25 @@ type alias Thread =
     }
 
 
+type alias SyntaxToken =
+    { cls : String
+    , text : String
+    }
+
+
+type alias ChunkHighlights =
+    { chunkId : String
+    , rev : Int
+    , language : Maybe String
+    , oldLines : Array (List SyntaxToken)
+    , newLines : Array (List SyntaxToken)
+    }
+
+
 type alias Chunk =
     { id : String
     , title : String
+    , language : Maybe String
     , base : Maybe String
     , current : String
     , rev : Int
@@ -138,7 +158,7 @@ type SessionEvent
 type alias InitPayload =
     { sessionId : String
     , title : String
-    , chunks : List { id : String, title : String, base : Maybe String, current : String }
+    , chunks : List { id : String, title : String, language : Maybe String, base : Maybe String, current : String }
     , agentStatus : AgentStatus
     , events : List SessionEvent
     }
@@ -173,11 +193,35 @@ type alias SessionModel =
     , replyDrafts : Dict String String
     , collapsedChunks : Set String
     , collapsedThreads : Set String
+    , highlights : Dict String ChunkHighlights
     , lastAppliedSeq : Int
     , turnState : TurnState
     , error : Maybe String
     , storageCorrupt : Bool
     }
+
+
+applyHighlights : List ChunkHighlights -> SessionModel -> SessionModel
+applyHighlights incoming session =
+    let
+        chunkRevs =
+            session.chunks
+                |> List.map (\c -> ( c.id, c.rev ))
+                |> Dict.fromList
+
+        step hl acc =
+            case Dict.get hl.chunkId chunkRevs of
+                Just expectedRev ->
+                    if hl.rev == expectedRev then
+                        Dict.insert hl.chunkId hl acc
+
+                    else
+                        acc
+
+                Nothing ->
+                    acc
+    in
+    { session | highlights = List.foldl step session.highlights incoming }
 
 
 chunkLines : Maybe String -> String -> List DiffLine
@@ -203,6 +247,7 @@ fromInit payload maybeSaved storageCorrupt =
                 (\raw ->
                     { id = raw.id
                     , title = raw.title
+                    , language = raw.language
                     , base = raw.base
                     , current = raw.current
                     , rev = 0
@@ -237,6 +282,7 @@ fromInit payload maybeSaved storageCorrupt =
                     , replyDrafts = saved.replyDrafts
                     , collapsedChunks = saved.collapsedChunks
                     , collapsedThreads = saved.collapsedThreads
+                    , highlights = Dict.empty
                     , lastAppliedSeq = saved.lastAppliedSeq
                     , turnState = initialTurnState
                     , error = Nothing
@@ -255,6 +301,7 @@ fromInit payload maybeSaved storageCorrupt =
                     , replyDrafts = Dict.empty
                     , collapsedChunks = Set.empty
                     , collapsedThreads = Set.empty
+                    , highlights = Dict.empty
                     , lastAppliedSeq = 0
                     , turnState = initialTurnState
                     , error = Nothing

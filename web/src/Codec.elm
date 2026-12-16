@@ -1,10 +1,13 @@
 module Codec exposing
-    ( decodePersistedState
+    ( decodeHighlights
+    , decodePersistedState
+    , encodeHighlightJobs
     , encodePersistedState
     , initPayloadDecoder
     , statusPayloadDecoder
     )
 
+import Array
 import Diff exposing (Side(..))
 import Json.Decode as Decode exposing (Decoder)
 import Json.Encode as Encode
@@ -13,12 +16,15 @@ import Session
         ( AgentResponsePayload
         , AgentStatus(..)
         , Anchor(..)
+        , Chunk
+        , ChunkHighlights
         , InitPayload
         , Message(..)
         , PersistedState
         , SessionEvent(..)
         , SessionModel
         , StatusPayload
+        , SyntaxToken
         , Thread
         , ThreadReply
         )
@@ -59,42 +65,84 @@ agentStatusDecoder =
             )
 
 
-rawChunkDecoder : Decoder { id : String, title : String, base : Maybe String, current : String }
+rawChunkDecoder : Decoder { id : String, title : String, language : Maybe String, base : Maybe String, current : String }
 rawChunkDecoder =
     Decode.field "mode" Decode.string
         |> Decode.andThen
             (\modeStr ->
                 case modeStr of
                     "diff" ->
-                        Decode.map4
-                            (\id title before after ->
+                        Decode.map5
+                            (\id title language before after ->
                                 { id = id
                                 , title = title
+                                , language = language
                                 , base = Just before
                                 , current = after
                                 }
                             )
                             (Decode.field "id" Decode.string)
                             (Decode.field "title" Decode.string)
+                            (Decode.maybe (Decode.field "language" Decode.string))
                             (Decode.field "before" Decode.string)
                             (Decode.field "after" Decode.string)
 
                     "new" ->
-                        Decode.map3
-                            (\id title content ->
+                        Decode.map4
+                            (\id title language content ->
                                 { id = id
                                 , title = title
+                                , language = language
                                 , base = Nothing
                                 , current = content
                                 }
                             )
                             (Decode.field "id" Decode.string)
                             (Decode.field "title" Decode.string)
+                            (Decode.maybe (Decode.field "language" Decode.string))
                             (Decode.field "content" Decode.string)
 
                     other ->
                         Decode.fail ("Unknown chunk mode: " ++ other)
             )
+
+
+encodeHighlightJobs : List Chunk -> Encode.Value
+encodeHighlightJobs chunks =
+    Encode.list
+        (\chunk ->
+            Encode.object
+                [ ( "chunkId", Encode.string chunk.id )
+                , ( "rev", Encode.int chunk.rev )
+                , ( "language", Maybe.map Encode.string chunk.language |> Maybe.withDefault Encode.null )
+                , ( "title", Encode.string chunk.title )
+                , ( "base", Maybe.map Encode.string chunk.base |> Maybe.withDefault Encode.null )
+                , ( "current", Encode.string chunk.current )
+                ]
+        )
+        chunks
+
+
+decodeHighlights : Encode.Value -> Result Decode.Error (List ChunkHighlights)
+decodeHighlights raw =
+    Decode.decodeValue (Decode.list chunkHighlightsDecoder) raw
+
+
+chunkHighlightsDecoder : Decoder ChunkHighlights
+chunkHighlightsDecoder =
+    Decode.map5 ChunkHighlights
+        (Decode.field "chunkId" Decode.string)
+        (Decode.field "rev" Decode.int)
+        (Decode.field "language" (Decode.nullable Decode.string))
+        (Decode.field "oldLines" (Decode.array (Decode.list syntaxTokenDecoder)))
+        (Decode.field "newLines" (Decode.array (Decode.list syntaxTokenDecoder)))
+
+
+syntaxTokenDecoder : Decoder SyntaxToken
+syntaxTokenDecoder =
+    Decode.map2 SyntaxToken
+        (Decode.field "c" Decode.string)
+        (Decode.field "t" Decode.string)
 
 
 sessionEventDecoder : Decoder SessionEvent

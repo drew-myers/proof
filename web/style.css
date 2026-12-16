@@ -21,6 +21,14 @@
   --del-gutter: #fae4e4;
   --del-ink: #a62626;
   --del-border: rgba(166, 38, 38, 0.35);
+  --tok-comment: #858278;
+  --tok-keyword: #0b5ea8;
+  --tok-string: #1f7a43;
+  --tok-type: #9a4d12;
+  --tok-literal: #b8322a;
+  --tok-title: #6b3fa0;
+  --tok-attr: #1e6b7b;
+  --tok-meta: #7c5c2e;
   --col-num: 44px;
   --col-marker: 24px;
   --col-code-pad: 6px;
@@ -679,6 +687,41 @@ body {
   margin: 0;
   font-family: inherit;
   white-space: pre;
+}
+
+.tok-comment {
+  color: var(--tok-comment);
+  font-style: italic;
+}
+
+.tok-keyword {
+  color: var(--tok-keyword);
+  font-weight: 500;
+}
+
+.tok-string {
+  color: var(--tok-string);
+}
+
+.tok-type {
+  color: var(--tok-type);
+}
+
+.tok-literal {
+  color: var(--tok-literal);
+}
+
+.tok-title {
+  color: var(--tok-title);
+  font-weight: 500;
+}
+
+.tok-attr {
+  color: var(--tok-attr);
+}
+
+.tok-meta {
+  color: var(--tok-meta);
 }
 
 .diff-added .line-code,

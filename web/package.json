@@ -1,0 +1,9 @@
+{
+  "name": "proof-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "highlight.js": "^11.11.1"
+  }
+}

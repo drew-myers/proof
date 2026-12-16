@@ -15,6 +15,7 @@
         default = pkgs.mkShell {
           packages = [
             pkgs.nodejs_22
+            pkgs.esbuild
             pkgs.just
             pkgs.elmPackages.elm
             pkgs.elmPackages.elm-format

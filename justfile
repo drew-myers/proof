@@ -3,16 +3,27 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
     @just --list
 
-# Build the Elm web app into web/dist (pass --optimize for release)
+# Install web npm dependencies
+install:
+    cd web && npm install
+
+# Build the Elm web app and JS bridge into web/dist
 build *FLAGS:
     mkdir -p web/dist
     cd web && elm make src/Main.elm {{FLAGS}} --output=dist/elm.js
+    esbuild web/src/bridge.ts --bundle --format=iife --outfile=web/dist/bridge.js
     cp web/index.html web/dist/index.html
     cp web/style.css web/dist/style.css
     cp web/favicon.svg web/dist/favicon.svg
 
 # Build optimized production bundle
-build-release: (build "--optimize")
+build-release:
+    mkdir -p web/dist
+    cd web && elm make src/Main.elm --optimize --output=dist/elm.js
+    esbuild web/src/bridge.ts --bundle --minify --format=iife --outfile=web/dist/bridge.js
+    cp web/index.html web/dist/index.html
+    cp web/style.css web/dist/style.css
+    cp web/favicon.svg web/dist/favicon.svg
 
 # Run Elm unit tests
 test:

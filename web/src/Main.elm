@@ -1,5 +1,6 @@
 port module Main exposing (main)
 
+import Array
 import Browser
 import Browser.Dom as Dom
 import Browser.Events
@@ -22,12 +23,14 @@ import Session
     exposing
         ( Anchor(..)
         , Chunk
+        , ChunkHighlights
         , InitPayload
         , Interaction(..)
         , Message(..)
         , PersistedState
         , SessionModel
         , StatusPayload
+        , SyntaxToken
         , Thread
         , TurnState(..)
         )
@@ -54,6 +57,12 @@ port saveState : { sessionId : String, payload : Encode.Value } -> Cmd msg
 
 
 port clearState : String -> Cmd msg
+
+
+port requestHighlights : Encode.Value -> Cmd msg
+
+
+port highlightsReady : (Encode.Value -> msg) -> Sub msg
 
 
 
@@ -96,6 +105,7 @@ init flags =
 
 type Msg
     = InitLoaded (Result Http.Error InitPayload)
+    | HighlightsReceived Encode.Value
     | DragStart String Side Int Bool
     | DragEnter String Side Int
     | DragEnd
@@ -145,7 +155,10 @@ update msg model =
                         persistSession session
             in
             ( Ready NotClosing session
-            , persistCmd
+            , Cmd.batch
+                [ persistCmd
+                , requestHighlights (Codec.encodeHighlightJobs session.chunks)
+                ]
             )
 
         ( InitLoaded (Err err), Loading _ ) ->
@@ -465,6 +478,14 @@ updateSession msg session =
         ConfirmDiscard ->
             ( session, Cmd.none )
 
+        HighlightsReceived rawValue ->
+            case Codec.decodeHighlights rawValue of
+                Ok results ->
+                    ( Session.applyHighlights results session, Cmd.none )
+
+                Err _ ->
+                    ( session, Cmd.none )
+
         DiscardPosted _ ->
             ( session, Cmd.none )
 
@@ -539,7 +560,7 @@ subscriptions model =
                             |> Decode.andThen identity
                         )
             in
-            Sub.batch [ pollSub, dragSub, shortcutSub ]
+            Sub.batch [ pollSub, dragSub, shortcutSub, highlightsReady HighlightsReceived ]
 
         _ ->
             Sub.none
@@ -1028,7 +1049,10 @@ viewChunk session index chunk =
                             )
                         , Keyed.node "tbody"
                             []
-                            (List.concatMap (viewDiffRow session chunk isDiff indexed.byRow maybeComposer) chunk.lines)
+                            (List.concatMap
+                                (viewDiffRow session chunk isDiff indexed.byRow (Dict.get chunk.id session.highlights) maybeComposer)
+                                chunk.lines
+                            )
                         ]
                     ]
                 ]
@@ -1074,10 +1098,11 @@ viewDiffRow :
     -> Chunk
     -> Bool
     -> Dict.Dict ( String, Int ) (List Thread)
+    -> Maybe ChunkHighlights
     -> Maybe ActiveComposerView
     -> DiffLine
     -> List ( String, Html Msg )
-viewDiffRow session chunk isDiff threadsByRow maybeComposer line =
+viewDiffRow session chunk isDiff threadsByRow maybeHighlights maybeComposer line =
     let
         ( side, lineNum ) =
             Diff.lineAnchor line
@@ -1136,6 +1161,22 @@ viewDiffRow session chunk isDiff threadsByRow maybeComposer line =
             else
                 3
 
+        maybeTokens =
+            case maybeHighlights of
+                Just hl ->
+                    case line of
+                        Removed oldN _ ->
+                            Array.get (oldN - 1) hl.oldLines
+
+                        Context _ newN _ ->
+                            Array.get (newN - 1) hl.newLines
+
+                        Added newN _ ->
+                            Array.get (newN - 1) hl.newLines
+
+                Nothing ->
+                    Nothing
+
         codeRow =
             ( "code-" ++ rowKey
             , tr
@@ -1147,7 +1188,7 @@ viewDiffRow session chunk isDiff threadsByRow maybeComposer line =
                 , newNumCell
                 , td [ class "line-marker" ] [ text rowInfo.marker ]
                 , td [ class "line-code" ]
-                    [ pre [ class "code-pre" ] [ code [] [ text rowInfo.codeText ] ] ]
+                    [ Lazy.lazy2 viewCodeCell maybeTokens rowInfo.codeText ]
                 ]
             )
 
@@ -1190,6 +1231,32 @@ viewDiffRow session chunk isDiff threadsByRow maybeComposer line =
                 ]
           )
         ]
+
+
+viewCodeCell : Maybe (List SyntaxToken) -> String -> Html msg
+viewCodeCell maybeTokens fallbackText =
+    let
+        content =
+            case maybeTokens of
+                Just tokens ->
+                    if List.isEmpty tokens then
+                        [ text "" ]
+
+                    else
+                        List.map
+                            (\tok ->
+                                if String.isEmpty tok.cls then
+                                    text tok.text
+
+                                else
+                                    span [ class tok.cls ] [ text tok.text ]
+                            )
+                            tokens
+
+                Nothing ->
+                    [ text fallbackText ]
+    in
+    pre [ class "code-pre" ] [ code [] content ]
 
 
 viewComposer : Bool -> ActiveComposerView -> Html Msg

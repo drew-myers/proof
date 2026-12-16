@@ -1,5 +1,7 @@
 module SessionTest exposing (suite)
 
+import Array
+import Dict
 import Diff exposing (Side(..))
 import Expect
 import Prompt
@@ -25,6 +27,7 @@ sampleSession =
         , chunks =
             [ { id = "c1"
               , title = "src/app.ts"
+              , language = Nothing
               , base = Just "const a = 1;\nconst b = 2;\n"
               , current = "const a = 1;\nconst b = 3;\n"
               }
@@ -302,6 +305,31 @@ suite =
                     , \_ -> Expect.equal True (String.contains "## Resolved threads" finishPrompt)
                     , \_ -> Expect.equal True (String.contains "Open question" finishPrompt)
                     , \_ -> Expect.equal True (String.contains "Already agreed" finishPrompt)
+                    ]
+                    ()
+        , test "applyHighlights stores matching rev and ignores stale rev" <|
+            \_ ->
+                let
+                    validHl =
+                        { chunkId = "c1"
+                        , rev = 0
+                        , language = Just "typescript"
+                        , oldLines = Array.fromList [ [ { cls = "tok-keyword", text = "const" } ] ]
+                        , newLines = Array.fromList [ [ { cls = "tok-keyword", text = "const" } ] ]
+                        }
+
+                    staleHl =
+                        { validHl | rev = 99 }
+
+                    s1 =
+                        Session.applyHighlights [ staleHl ] sampleSession
+
+                    s2 =
+                        Session.applyHighlights [ validHl ] s1
+                in
+                Expect.all
+                    [ \_ -> Expect.equal Nothing (Dict.get "c1" s1.highlights)
+                    , \_ -> Expect.equal (Just validHl) (Dict.get "c1" s2.highlights)
                     ]
                     ()
         ]

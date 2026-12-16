@@ -15,6 +15,8 @@ function normalizeChunks(
   rawChunks: Array<{
     id?: string;
     title: string;
+    language?: string;
+    mode?: string;
     mode?: string;
     before?: string;
     after?: string;
@@ -41,6 +43,8 @@ function normalizeChunks(
       return {
         id,
         title: chunk.title,
+        ...(chunk.language ? { language: chunk.language } : {}),
+        mode: "diff",
         mode: "diff",
         before: chunk.before ?? "",
         after: chunk.after ?? "",
@@ -50,6 +54,8 @@ function normalizeChunks(
     return {
       id,
       title: chunk.title,
+      ...(chunk.language ? { language: chunk.language } : {}),
+      mode: "new",
       mode: "new",
       content: chunk.content ?? chunk.after ?? "",
     };
@@ -85,6 +91,11 @@ export default function (pi: ExtensionAPI) {
         Type.Object({
           id: Type.Optional(Type.String({ description: "Optional stable chunk ID" })),
           title: Type.String({ description: "Section heading or file path for the chunk" }),
+          language: Type.Optional(
+            Type.String({
+              description: "Optional syntax language (e.g. typescript, elm, python); inferred from title extension if omitted",
+            }),
+          ),
           mode: Type.Optional(
             Type.Union([Type.Literal("diff"), Type.Literal("new")], {
               description: "Whether to render as a red/green diff or net-new text",

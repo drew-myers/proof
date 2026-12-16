@@ -32,7 +32,7 @@ function readStoredTheme(): "light" | "dark" | null {
   for (const part of document.cookie.split(";")) {
     const [rawName, ...rest] = part.trim().split("=");
     if (rawName === "proof_theme") {
-      const val = decodeURIComponent(rest.join("="));
+      const val = rest.join("=");
       if (val === "light" || val === "dark") {
         return val;
       }

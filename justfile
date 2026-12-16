@@ -37,6 +37,15 @@ fmt:
 fmt-check:
     cd web && elm-format --validate src/ tests/
 
+# Run TypeScript typechecks on web bridge and server modules
+typecheck:
+    tsc --noEmit --strict --target es2022 --module esnext --moduleResolution bundler --lib es2022,dom web/src/bridge.ts web/src/highlight.ts
+    tsc --noEmit --strict --target es2022 --module nodenext --moduleResolution nodenext --allowImportingTsExtensions --skipLibCheck --typeRoots web/node_modules/@types --types node extension/server.ts extension/demo.ts
+    esbuild extension/index.ts --bundle --platform=node --format=esm --external:@earendil-works/pi-coding-agent --external:typebox --outfile=/dev/null
+
+# Run formatting check, typecheck, build, and tests
+check: fmt-check typecheck build test
+
 # Launch pi with the proof extension loaded
 pi *ARGS: build
     pi -e ./extension/index.ts {{ARGS}}

@@ -10,7 +10,6 @@ export interface ChunkInput {
   title: string;
   language?: string;
   mode: ChunkMode;
-  mode: ChunkMode;
   before?: string;
   after?: string;
   content?: string;
@@ -154,6 +153,19 @@ export class ProofServer {
     });
   }
 
+  private closeAfterResponse(res: ServerResponse): void {
+    let closed = false;
+    const shutdown = () => {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      void this.close();
+    };
+    res.once("finish", shutdown);
+    res.once("close", shutdown);
+  }
+
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const method = req.method ?? "GET";
     const parsedUrl = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -189,14 +201,22 @@ export class ProofServer {
           sendJson(res, 400, { error: "Missing non-empty prompt" });
           return;
         }
+        if (this.finalized) {
+          sendJson(res, 409, { error: "Proof session is already closed" });
+          return;
+        }
+        if (this.agentStatus.state === "thinking") {
+          sendJson(res, 409, { error: "An agent turn is already in progress" });
+          return;
+        }
         const threadIds = Array.isArray(body.threadIds)
           ? body.threadIds.filter((id): id is string => typeof id === "string")
           : [];
+        this.onAgentTurn({ prompt: body.prompt, threadIds });
         for (const id of threadIds) {
           this.knownThreadIds.add(id);
         }
         this.agentStatus = { state: "thinking" };
-        this.onAgentTurn({ prompt: body.prompt, threadIds });
         sendJson(res, 200, { ok: true });
         return;
       }
@@ -207,25 +227,33 @@ export class ProofServer {
           sendJson(res, 400, { error: "Missing non-empty prompt" });
           return;
         }
-        if (!this.finalized) {
-          this.finalized = true;
-          this.onFinish(body.prompt);
-          res.once("finish", () => {
-            void this.close();
-          });
+        if (this.finalized) {
+          sendJson(res, 409, { error: "Proof session is already closed" });
+          return;
         }
+        if (this.agentStatus.state === "thinking") {
+          sendJson(res, 409, { error: "Cannot finish while an agent turn is in progress" });
+          return;
+        }
+        this.onFinish(body.prompt);
+        this.finalized = true;
+        this.closeAfterResponse(res);
         sendJson(res, 200, { ok: true });
         return;
       }
 
       if (method === "POST" && pathname === "/api/discard") {
-        if (!this.finalized) {
-          this.finalized = true;
-          this.onDiscard();
-          res.once("finish", () => {
-            void this.close();
-          });
+        if (this.finalized) {
+          sendJson(res, 409, { error: "Proof session is already closed" });
+          return;
         }
+        if (this.agentStatus.state === "thinking") {
+          sendJson(res, 409, { error: "Cannot discard while an agent turn is in progress" });
+          return;
+        }
+        this.onDiscard();
+        this.finalized = true;
+        this.closeAfterResponse(res);
         sendJson(res, 200, { ok: true });
         return;
       }

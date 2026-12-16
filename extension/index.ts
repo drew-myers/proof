@@ -17,7 +17,6 @@ function normalizeChunks(
     title: string;
     language?: string;
     mode?: string;
-    mode?: string;
     before?: string;
     after?: string;
     content?: string;
@@ -45,7 +44,6 @@ function normalizeChunks(
         title: chunk.title,
         ...(chunk.language ? { language: chunk.language } : {}),
         mode: "diff",
-        mode: "diff",
         before: chunk.before ?? "",
         after: chunk.after ?? "",
       };
@@ -55,7 +53,6 @@ function normalizeChunks(
       id,
       title: chunk.title,
       ...(chunk.language ? { language: chunk.language } : {}),
-      mode: "new",
       mode: "new",
       content: chunk.content ?? chunk.after ?? "",
     };

@@ -8,6 +8,7 @@ module Codec exposing
     )
 
 import Array
+import Dict
 import Diff exposing (Side(..))
 import Json.Decode as Decode exposing (Decoder)
 import Json.Encode as Encode
@@ -184,6 +185,7 @@ encodePersistedState session =
         , ( "replyDrafts", Encode.dict identity Encode.string session.replyDrafts )
         , ( "collapsedChunks", Encode.list Encode.string (Set.toList session.collapsedChunks) )
         , ( "collapsedThreads", Encode.list Encode.string (Set.toList session.collapsedThreads) )
+        , ( "pendingByThread", Encode.dict identity (Encode.list Encode.string) session.pendingByThread )
         ]
 
 
@@ -194,7 +196,7 @@ decodePersistedState raw =
 
 persistedStateDecoder : Decoder PersistedState
 persistedStateDecoder =
-    Decode.map7 PersistedState
+    Decode.map8 PersistedState
         (Decode.field "threads" (Decode.list threadDecoder))
         (Decode.field "nextThreadNum" Decode.int)
         (Decode.field "nextMsgNum" Decode.int)
@@ -205,6 +207,9 @@ persistedStateDecoder =
         )
         (Decode.maybe (Decode.field "collapsedThreads" (Decode.list Decode.string))
             |> Decode.map (Maybe.withDefault [] >> Set.fromList)
+        )
+        (Decode.maybe (Decode.field "pendingByThread" (Decode.dict (Decode.list Decode.string)))
+            |> Decode.map (Maybe.withDefault Dict.empty)
         )
 
 

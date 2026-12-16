@@ -232,12 +232,8 @@ diffMiddle oldArr newArr oldBase newBase =
             maxD =
                 min (n + m) 1500
         in
-        case myersSearch oldArr newArr n m maxD 0 (Dict.singleton 1 0) [] of
-            Just trace ->
-                backtrackMyers oldArr newArr oldBase newBase n m trace []
-                    |> groupRemovalsBeforeAdditions
-
-            Nothing ->
+        let
+            fallback () =
                 let
                     removed =
                         Array.toIndexedList oldArr
@@ -248,6 +244,18 @@ diffMiddle oldArr newArr oldBase newBase =
                             |> List.map (\( j, txt ) -> Added (newBase + j) txt)
                 in
                 removed ++ added
+        in
+        if abs (n - m) > maxD then
+            fallback ()
+
+        else
+            case myersSearch oldArr newArr n m maxD 0 (Dict.singleton 1 0) [] of
+                Just trace ->
+                    backtrackMyers oldArr newArr oldBase newBase n m trace []
+                        |> groupRemovalsBeforeAdditions
+
+                Nothing ->
+                    fallback ()
 
 
 myersSearch :

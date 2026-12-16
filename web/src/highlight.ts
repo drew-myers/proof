@@ -186,11 +186,11 @@ export function resolveLanguage(explicitLanguage: string | null, title: string):
   return null;
 }
 
-function normalizeBuffer(raw: string): string {
-  const normalized = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  if (normalized.length === 0) {
-    return "";
+function normalizeBuffer(raw: string): string | null {
+  if (raw.length === 0) {
+    return null;
   }
+  const normalized = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   return normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
 }
 
@@ -232,20 +232,20 @@ function mapHljsClasses(classNames: string[]): string {
 }
 
 export function highlightLines(raw: string, language: string | null): SyntaxToken[][] {
-  const text = normalizeBuffer(raw);
-  if (text.length === 0) {
+  if (!language || !hljs.getLanguage(language)) {
     return [];
   }
 
-  if (!language || !hljs.getLanguage(language)) {
-    return text.split("\n").map((line) => (line.length > 0 ? [{ c: "", t: line }] : []));
+  const text = normalizeBuffer(raw);
+  if (text === null) {
+    return [];
   }
 
   let html: string;
   try {
     html = hljs.highlight(text, { language, ignoreIllegals: true }).value;
   } catch {
-    return text.split("\n").map((line) => (line.length > 0 ? [{ c: "", t: line }] : []));
+    return [];
   }
 
   const template = document.createElement("template");

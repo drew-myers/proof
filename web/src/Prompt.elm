@@ -8,7 +8,7 @@ import Session exposing (Anchor(..), Chunk, Message(..), SessionModel, Thread)
 type alias TurnPayload =
     { prompt : String
     , threadIds : List String
-    , messageIds : List String
+    , pendingByThread : Dict.Dict String (List String)
     }
 
 
@@ -118,14 +118,13 @@ buildTurnPayload : SessionModel -> TurnPayload
 buildTurnPayload session =
     let
         pendingThreads =
-            List.filter Session.hasUnsentUserMessage session.threads
+            List.filter (\t -> not t.resolved && Session.hasUnsentUserMessage t) session.threads
 
         threadIds =
             List.map .id pendingThreads
 
-        messageIds =
-            pendingThreads
-                |> List.concatMap .messages
+        unsentIdsFor thread =
+            thread.messages
                 |> List.filterMap
                     (\m ->
                         case m of
@@ -140,6 +139,11 @@ buildTurnPayload session =
                                 Nothing
                     )
 
+        pendingByThread =
+            pendingThreads
+                |> List.map (\t -> ( t.id, unsentIdsFor t ))
+                |> Dict.fromList
+
         headerText =
             "The user sent comments from the proof review session \""
                 ++ session.title
@@ -152,58 +156,13 @@ buildTurnPayload session =
             session.chunks
                 |> List.map (\c -> ( c.id, c ))
                 |> Dict.fromList
-
-        formatThread thread =
-            let
-                chunkHeader =
-                    case Dict.get thread.chunkId chunkMap of
-                        Just chunk ->
-                            chunk.title ++ " (" ++ chunk.id ++ ")"
-
-                        Nothing ->
-                            thread.chunkId
-
-                anchorDesc =
-                    formatAnchorLabel thread.anchor
-
-                snippetBlock =
-                    case Dict.get thread.chunkId chunkMap of
-                        Just chunk ->
-                            let
-                                excerpt =
-                                    extractAnchorSnippet chunk thread.anchor
-                            in
-                            if String.isEmpty excerpt then
-                                ""
-
-                            else
-                                "\n```diff\n" ++ excerpt ++ "\n```\n"
-
-                        Nothing ->
-                            ""
-
-                messagesText =
-                    thread.messages
-                        |> List.map formatMessageLine
-                        |> String.join "\n"
-            in
-            "### Thread `"
-                ++ thread.id
-                ++ "` — "
-                ++ chunkHeader
-                ++ " ("
-                ++ anchorDesc
-                ++ ")"
-                ++ snippetBlock
-                ++ "\n"
-                ++ messagesText
     in
     { prompt =
         headerText
             ++ "\n"
-            ++ (pendingThreads |> List.map formatThread |> String.join "\n\n")
+            ++ (pendingThreads |> List.map (formatThreadBlock chunkMap) |> String.join "\n\n")
     , threadIds = threadIds
-    , messageIds = messageIds
+    , pendingByThread = pendingByThread
     }
 
 

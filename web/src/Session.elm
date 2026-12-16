@@ -18,6 +18,7 @@ module Session exposing
     , addReply
     , applyEvents
     , applyHighlights
+    , beginPoll
     , cancelComposer
     , chunkLines
     , confirmTurnSent
@@ -27,6 +28,7 @@ module Session exposing
     , finishCloseComposer
     , fromInit
     , handleStatusPoll
+    , hasUnsavedDrafts
     , hasUnsentUserMessage
     , indexThreadsForChunk
     , isChunkDiff
@@ -132,10 +134,10 @@ type AgentStatus
 
 type TurnState
     = Idle
-    | Sending (List String)
+    | Sending (Dict String (List String))
     | Polling
-        { sentMsgIds : List String
-        , receivedAny : Bool
+        { turnId : Int
+        , inFlight : Bool
         , errorCount : Int
         }
 
@@ -178,6 +180,7 @@ type alias PersistedState =
     , replyDrafts : Dict String String
     , collapsedChunks : Set String
     , collapsedThreads : Set String
+    , pendingByThread : Dict String (List String)
     }
 
 
@@ -189,10 +192,12 @@ type alias SessionModel =
     , nextThreadNum : Int
     , nextMsgNum : Int
     , nextCloseToken : Int
+    , nextTurnId : Int
     , interaction : Interaction
     , replyDrafts : Dict String String
     , collapsedChunks : Set String
     , collapsedThreads : Set String
+    , pendingByThread : Dict String (List String)
     , highlights : Dict String ChunkHighlights
     , lastAppliedSeq : Int
     , turnState : TurnState
@@ -260,8 +265,8 @@ fromInit payload maybeSaved storageCorrupt =
             case payload.agentStatus of
                 AgentThinking ->
                     Polling
-                        { sentMsgIds = []
-                        , receivedAny = False
+                        { turnId = 1
+                        , inFlight = False
                         , errorCount = 0
                         }
 
@@ -278,10 +283,12 @@ fromInit payload maybeSaved storageCorrupt =
                     , nextThreadNum = saved.nextThreadNum
                     , nextMsgNum = saved.nextMsgNum
                     , nextCloseToken = 1
+                    , nextTurnId = 2
                     , interaction = NoInteraction
                     , replyDrafts = saved.replyDrafts
                     , collapsedChunks = saved.collapsedChunks
                     , collapsedThreads = saved.collapsedThreads
+                    , pendingByThread = saved.pendingByThread
                     , highlights = Dict.empty
                     , lastAppliedSeq = saved.lastAppliedSeq
                     , turnState = initialTurnState
@@ -297,10 +304,12 @@ fromInit payload maybeSaved storageCorrupt =
                     , nextThreadNum = 1
                     , nextMsgNum = 1
                     , nextCloseToken = 1
+                    , nextTurnId = 2
                     , interaction = NoInteraction
                     , replyDrafts = Dict.empty
                     , collapsedChunks = Set.empty
                     , collapsedThreads = Set.empty
+                    , pendingByThread = Dict.empty
                     , highlights = Dict.empty
                     , lastAppliedSeq = 0
                     , turnState = initialTurnState
@@ -311,7 +320,12 @@ fromInit payload maybeSaved storageCorrupt =
         ( merged, _ ) =
             applyEvents payload.events baseSession
     in
-    merged
+    case payload.agentStatus of
+        AgentIdle ->
+            reconcileUnansweredOnIdle merged
+
+        AgentThinking ->
+            merged
 
 
 messageId : Message -> String
@@ -342,9 +356,21 @@ hasUnsentUserMessage thread =
 countPendingMessages : List Thread -> Int
 countPendingMessages threads =
     threads
+        |> List.filter (not << .resolved)
         |> List.concatMap .messages
         |> List.filter isUnsentUserMessage
         |> List.length
+
+
+hasUnsavedDrafts : SessionModel -> Bool
+hasUnsavedDrafts session =
+    let
+        hasReplyDraft =
+            session.replyDrafts
+                |> Dict.values
+                |> List.any (\draft -> not (String.isEmpty (String.trim draft)))
+    in
+    hasNonEmptyDraft session.interaction || hasReplyDraft
 
 
 findChunk : String -> List Chunk -> Maybe Chunk
@@ -463,17 +489,7 @@ startDrag chunkId side lineNum shiftKey session =
 startFreshOrGuard : String -> Side -> Int -> SessionModel -> ( SessionModel, Bool )
 startFreshOrGuard chunkId side lineNum session =
     if hasNonEmptyDraft session.interaction then
-        ( { session
-            | interaction =
-                case session.interaction of
-                    Composing comp ->
-                        Composing { comp | draftGuardNotice = True }
-
-                    other ->
-                        other
-          }
-        , True
-        )
+        ( guardActiveDraft session, True )
 
     else
         ( { session
@@ -531,17 +547,7 @@ endDrag session =
 openChunkNote : String -> SessionModel -> ( SessionModel, Bool )
 openChunkNote chunkId session =
     if hasNonEmptyDraft session.interaction then
-        ( { session
-            | interaction =
-                case session.interaction of
-                    Composing comp ->
-                        Composing { comp | draftGuardNotice = True }
-
-                    other ->
-                        other
-          }
-        , True
-        )
+        ( guardActiveDraft session, True )
 
     else
         ( { session
@@ -556,6 +562,19 @@ openChunkNote chunkId session =
           }
         , True
         )
+
+
+guardActiveDraft : SessionModel -> SessionModel
+guardActiveDraft session =
+    case session.interaction of
+        Composing comp ->
+            { session
+                | interaction = Composing { comp | draftGuardNotice = True }
+                , collapsedChunks = Set.remove comp.chunkId session.collapsedChunks
+            }
+
+        _ ->
+            session
 
 
 setComposerDraft : String -> SessionModel -> SessionModel
@@ -791,10 +810,10 @@ setMessagesSent targetIds sentFlag threads =
         threads
 
 
-markTurnSending : List String -> SessionModel -> SessionModel
-markTurnSending msgIds session =
+markTurnSending : Dict String (List String) -> SessionModel -> SessionModel
+markTurnSending pendingMap session =
     { session
-        | turnState = Sending msgIds
+        | turnState = Sending pendingMap
         , error = Nothing
     }
 
@@ -802,13 +821,34 @@ markTurnSending msgIds session =
 confirmTurnSent : SessionModel -> SessionModel
 confirmTurnSent session =
     case session.turnState of
-        Sending msgIds ->
+        Sending pendingMap ->
+            let
+                allIds =
+                    pendingMap
+                        |> Dict.values
+                        |> List.concat
+                        |> Set.fromList
+
+                mergedPending =
+                    Dict.foldl
+                        (\tid ids acc ->
+                            let
+                                existing =
+                                    Dict.get tid acc |> Maybe.withDefault []
+                            in
+                            Dict.insert tid (existing ++ ids) acc
+                        )
+                        session.pendingByThread
+                        pendingMap
+            in
             { session
-                | threads = setMessagesSent (Set.fromList msgIds) True session.threads
+                | threads = setMessagesSent allIds True session.threads
+                , pendingByThread = mergedPending
+                , nextTurnId = session.nextTurnId + 1
                 , turnState =
                     Polling
-                        { sentMsgIds = msgIds
-                        , receivedAny = False
+                        { turnId = session.nextTurnId
+                        , inFlight = False
                         , errorCount = 0
                         }
             }
@@ -825,85 +865,118 @@ failTurnPost errMsg session =
     }
 
 
-handleStatusPoll : Result String StatusPayload -> SessionModel -> ( SessionModel, Bool )
-handleStatusPoll result session =
+beginPoll : SessionModel -> ( SessionModel, Maybe Int )
+beginPoll session =
     case session.turnState of
         Polling poll ->
-            case result of
-                Ok payload ->
-                    let
-                        ( merged, receivedCount ) =
-                            applyEvents payload.events session
+            if poll.inFlight then
+                ( session, Nothing )
 
-                        receivedAny =
-                            poll.receivedAny || receivedCount > 0
-                    in
-                    case payload.agentStatus of
-                        AgentThinking ->
-                            ( { merged
-                                | turnState =
-                                    Polling
-                                        { poll
-                                            | receivedAny = receivedAny
-                                            , errorCount = 0
-                                        }
-                                , error = Nothing
-                              }
-                            , receivedCount > 0
-                            )
+            else
+                ( { session | turnState = Polling { poll | inFlight = True } }
+                , Just poll.turnId
+                )
 
-                        AgentIdle ->
-                            if receivedAny || List.isEmpty poll.sentMsgIds then
-                                ( { merged | turnState = Idle, error = Nothing }
+        _ ->
+            ( session, Nothing )
+
+
+reconcileUnansweredOnIdle : SessionModel -> SessionModel
+reconcileUnansweredOnIdle session =
+    if Dict.isEmpty session.pendingByThread then
+        { session | turnState = Idle }
+
+    else
+        let
+            unansweredIds =
+                session.pendingByThread
+                    |> Dict.values
+                    |> List.concat
+                    |> Set.fromList
+
+            missingThreads =
+                Dict.keys session.pendingByThread |> String.join ", "
+
+            restoredThreads =
+                setMessagesSent unansweredIds False session.threads
+        in
+        { session
+            | threads = restoredThreads
+            , pendingByThread = Dict.empty
+            , turnState = Idle
+            , error =
+                Just
+                    ("Agent finished without replying to "
+                        ++ missingThreads
+                        ++ ". Your unanswered notes are queued to retry."
+                    )
+        }
+
+
+handleStatusPoll : Int -> Result String StatusPayload -> SessionModel -> ( SessionModel, Bool )
+handleStatusPoll pollTurnId result session =
+    case session.turnState of
+        Polling poll ->
+            if poll.turnId /= pollTurnId then
+                ( session, False )
+
+            else
+                case result of
+                    Ok payload ->
+                        let
+                            ( merged, receivedCount ) =
+                                applyEvents payload.events session
+                        in
+                        case payload.agentStatus of
+                            AgentThinking ->
+                                ( { merged
+                                    | turnState =
+                                        Polling
+                                            { poll
+                                                | inFlight = False
+                                                , errorCount = 0
+                                            }
+                                    , error = Nothing
+                                  }
                                 , receivedCount > 0
                                 )
 
-                            else
-                                -- Agent settled without calling proof_respond: restore queued notes so nothing is lost.
-                                let
-                                    restoredThreads =
-                                        setMessagesSent (Set.fromList poll.sentMsgIds) False merged.threads
-                                in
-                                ( { merged
-                                    | threads = restoredThreads
-                                    , turnState = Idle
-                                    , error = Just "Agent finished its turn without posting a reply in proof. Your notes are still queued to retry."
-                                  }
-                                , True
-                                )
-
-                Err errMsg ->
-                    let
-                        nextErrors =
-                            poll.errorCount + 1
-                    in
-                    if nextErrors >= 5 then
-                        let
-                            restoredThreads =
-                                if poll.receivedAny then
-                                    session.threads
+                            AgentIdle ->
+                                if Dict.isEmpty merged.pendingByThread then
+                                    ( { merged | turnState = Idle, error = Nothing }
+                                    , receivedCount > 0
+                                    )
 
                                 else
-                                    setMessagesSent (Set.fromList poll.sentMsgIds) False session.threads
-                        in
-                        ( { session
-                            | threads = restoredThreads
-                            , turnState = Idle
-                            , error = Just ("Lost contact with proof server: " ++ errMsg)
-                          }
-                        , not poll.receivedAny && not (List.isEmpty poll.sentMsgIds)
-                        )
+                                    ( reconcileUnansweredOnIdle merged
+                                    , True
+                                    )
 
-                    else
-                        ( { session
-                            | turnState = Polling { poll | errorCount = nextErrors }
-                            , error = Just ("Polling error: " ++ errMsg)
-                          }
-                        , False
-                        )
+                    Err errMsg ->
+                        let
+                            nextErrors =
+                                poll.errorCount + 1
+                        in
+                        if nextErrors >= 5 then
+                            let
+                                reconciled =
+                                    reconcileUnansweredOnIdle session
+                            in
+                            ( { reconciled
+                                | error = Just ("Lost contact with proof server: " ++ errMsg)
+                              }
+                            , not (Dict.isEmpty session.pendingByThread)
+                            )
+
+                        else
+                            ( { session
+                                | turnState = Polling { poll | inFlight = False, errorCount = nextErrors }
+                                , error = Just ("Polling error: " ++ errMsg)
+                              }
+                            , False
+                            )
 
         _ ->
-            -- Ignore late poll responses once we are no longer polling.
             ( session, False )
 
 
@@ -924,42 +997,50 @@ applyEvents events session =
             case ev of
                 AgentResponseEvent seq payload ->
                     let
-                        ( nextThreads, nextMsgNum ) =
+                        existingIds =
+                            acc.threads |> List.map .id |> Set.fromList
+
+                        ( nextThreads, nextMsgNum, matchedIds ) =
                             List.foldl
-                                (\reply ( threadsAcc, msgNumAcc ) ->
-                                    let
-                                        replyMsg =
-                                            AgentMessage
-                                                { id = "msg-" ++ String.fromInt msgNumAcc
-                                                , body = reply.body
-                                                }
+                                (\reply ( threadsAcc, msgNumAcc, matchedAcc ) ->
+                                    if Set.member reply.threadId existingIds then
+                                        let
+                                            replyMsg =
+                                                AgentMessage
+                                                    { id = "msg-" ++ String.fromInt msgNumAcc
+                                                    , body = reply.body
+                                                    }
 
-                                        patched =
-                                            List.map
-                                                (\thread ->
-                                                    if thread.id == reply.threadId then
-                                                        { thread | messages = thread.messages ++ [ replyMsg ] }
+                                            patched =
+                                                List.map
+                                                    (\thread ->
+                                                        if thread.id == reply.threadId then
+                                                            { thread | messages = thread.messages ++ [ replyMsg ] }
 
-                                                    else
-                                                        thread
-                                                )
-                                                threadsAcc
-                                    in
-                                    ( patched, msgNumAcc + 1 )
+                                                        else
+                                                            thread
+                                                    )
+                                                    threadsAcc
+                                        in
+                                        ( patched, msgNumAcc + 1, Set.insert reply.threadId matchedAcc )
+
+                                    else
+                                        ( threadsAcc, msgNumAcc, matchedAcc )
                                 )
-                                ( acc.threads, acc.nextMsgNum )
+                                ( acc.threads, acc.nextMsgNum, Set.empty )
                                 payload.responses
 
-                        repliedIds =
-                            List.map .threadId payload.responses |> Set.fromList
-
                         nextCollapsedThreads =
-                            Set.diff acc.collapsedThreads repliedIds
+                            Set.diff acc.collapsedThreads matchedIds
+
+                        nextPendingByThread =
+                            Set.foldl Dict.remove acc.pendingByThread matchedIds
                     in
                     ( { acc
                         | threads = nextThreads
                         , nextMsgNum = nextMsgNum
                         , collapsedThreads = nextCollapsedThreads
+                        , pendingByThread = nextPendingByThread
                         , lastAppliedSeq = max acc.lastAppliedSeq seq
                       }
                     , count + 1

@@ -70,7 +70,7 @@ suite =
                         Prompt.buildTurnPayload s1
 
                     s2 =
-                        Session.markTurnSending payload.messageIds s1
+                        Session.markTurnSending payload.pendingByThread s1
 
                     s3 =
                         Session.failTurnPost "Network error" s2
@@ -91,11 +91,17 @@ suite =
 
                     s2 =
                         s1
-                            |> Session.markTurnSending payload.messageIds
+                            |> Session.markTurnSending payload.pendingByThread
                             |> Session.confirmTurnSent
 
+                    ( s2Polling, maybeTurnId ) =
+                        Session.beginPoll s2
+
+                    turnId =
+                        Maybe.withDefault 0 maybeTurnId
+
                     ( s3, _ ) =
-                        Session.handleStatusPoll (Ok { agentStatus = AgentIdle, events = [] }) s2
+                        Session.handleStatusPoll turnId (Ok { agentStatus = AgentIdle, events = [] }) s2Polling
                 in
                 Expect.all
                     [ \s -> Expect.equal 1 (Session.countPendingMessages s.threads)
@@ -114,26 +120,37 @@ suite =
 
                     s2 =
                         s1
-                            |> Session.markTurnSending payload.messageIds
+                            |> Session.markTurnSending payload.pendingByThread
                             |> Session.confirmTurnSent
+
+                    ( s2Polling, maybeTurnId ) =
+                        Session.beginPoll s2
+
+                    turnId =
+                        Maybe.withDefault 0 maybeTurnId
 
                     ( s3, _ ) =
                         Session.handleStatusPoll
+                            turnId
                             (Ok
                                 { agentStatus = AgentThinking
                                 , events = [ AgentResponseEvent 1 { responses = [ { threadId = "th-1", body = "First reply" } ] } ]
                                 }
                             )
-                            s2
+                            s2Polling
+
+                    ( s3Polling, _ ) =
+                        Session.beginPoll s3
 
                     ( s4, _ ) =
                         Session.handleStatusPoll
+                            turnId
                             (Ok
                                 { agentStatus = AgentIdle
                                 , events = [ AgentResponseEvent 2 { responses = [ { threadId = "th-1", body = "Second reply" } ] } ]
                                 }
                             )
-                            s3
+                            s3Polling
 
                     msgCount =
                         s4.threads |> List.head |> Maybe.map (.messages >> List.length) |> Maybe.withDefault 0
@@ -150,6 +167,7 @@ suite =
                 let
                     ( s2, _ ) =
                         Session.handleStatusPoll
+                            99
                             (Ok { agentStatus = AgentThinking, events = [] })
                             sampleSession
                 in
@@ -235,7 +253,7 @@ suite =
                 in
                 Expect.all
                     [ \_ -> Expect.equal [ "th-1" ] payload.threadIds
-                    , \_ -> Expect.equal [ "msg-1" ] payload.messageIds
+                    , \_ -> Expect.equal (Dict.singleton "th-1" [ "msg-1" ]) payload.pendingByThread
                     , \_ -> Expect.equal True (String.contains "const b = 3;" payload.prompt)
                     ]
                     ()
@@ -330,6 +348,170 @@ suite =
                 Expect.all
                     [ \_ -> Expect.equal Nothing (Dict.get "c1" s1.highlights)
                     , \_ -> Expect.equal (Just validHl) (Dict.get "c1" s2.highlights)
+                    ]
+                    ()
+        , test "two threads with only one replied requeues only the unanswered thread" <|
+            \_ ->
+                let
+                    s1 =
+                        addLineNote sampleSession "First note"
+
+                    ( s2, _ ) =
+                        Session.openChunkNote "c1" s1
+
+                    s3 =
+                        Session.setComposerDraft "Second note" s2
+
+                    ( s4, _ ) =
+                        Session.submitComposer s3
+
+                    payload =
+                        Prompt.buildTurnPayload s4
+
+                    s5 =
+                        s4
+                            |> Session.markTurnSending payload.pendingByThread
+                            |> Session.confirmTurnSent
+
+                    ( s5Polling, maybeTurnId ) =
+                        Session.beginPoll s5
+
+                    turnId =
+                        Maybe.withDefault 0 maybeTurnId
+
+                    ( s6, _ ) =
+                        Session.handleStatusPoll
+                            turnId
+                            (Ok
+                                { agentStatus = AgentIdle
+                                , events = [ AgentResponseEvent 1 { responses = [ { threadId = "th-1", body = "Replied to 1" } ] } ]
+                                }
+                            )
+                            s5Polling
+                in
+                Expect.all
+                    [ \_ -> Expect.equal 1 (Session.countPendingMessages s6.threads)
+                    , \_ -> Expect.equal Idle s6.turnState
+                    , \_ -> Expect.equal True (Maybe.map (String.contains "th-2") s6.error |> Maybe.withDefault False)
+                    ]
+                    ()
+        , test "unknown threadId reply does not clear real pending thread" <|
+            \_ ->
+                let
+                    s1 =
+                        addLineNote sampleSession "Real note"
+
+                    payload =
+                        Prompt.buildTurnPayload s1
+
+                    s2 =
+                        s1
+                            |> Session.markTurnSending payload.pendingByThread
+                            |> Session.confirmTurnSent
+
+                    ( s2Polling, maybeTurnId ) =
+                        Session.beginPoll s2
+
+                    turnId =
+                        Maybe.withDefault 0 maybeTurnId
+
+                    ( s3, _ ) =
+                        Session.handleStatusPoll
+                            turnId
+                            (Ok
+                                { agentStatus = AgentIdle
+                                , events = [ AgentResponseEvent 1 { responses = [ { threadId = "th-999", body = "Wrong id" } ] } ]
+                                }
+                            )
+                            s2Polling
+                in
+                Expect.all
+                    [ \_ -> Expect.equal 1 (Session.countPendingMessages s3.threads)
+                    , \_ -> Expect.notEqual Nothing s3.error
+                    ]
+                    ()
+        , test "reloading after agent settled without replying requeues persisted pending messages" <|
+            \_ ->
+                let
+                    s1 =
+                        addLineNote sampleSession "Survive reload"
+
+                    payload =
+                        Prompt.buildTurnPayload s1
+
+                    s2 =
+                        s1
+                            |> Session.markTurnSending payload.pendingByThread
+                            |> Session.confirmTurnSent
+
+                    reloaded =
+                        Session.fromInit
+                            { sessionId = s2.sessionId
+                            , title = s2.title
+                            , chunks =
+                                [ { id = "c1"
+                                  , title = "src/app.ts"
+                                  , language = Nothing
+                                  , base = Just "const a = 1;\nconst b = 2;\n"
+                                  , current = "const a = 1;\nconst b = 3;\n"
+                                  }
+                                ]
+                            , agentStatus = AgentIdle
+                            , events = []
+                            }
+                            (Just
+                                { threads = s2.threads
+                                , nextThreadNum = s2.nextThreadNum
+                                , nextMsgNum = s2.nextMsgNum
+                                , lastAppliedSeq = s2.lastAppliedSeq
+                                , replyDrafts = s2.replyDrafts
+                                , collapsedChunks = s2.collapsedChunks
+                                , collapsedThreads = s2.collapsedThreads
+                                , pendingByThread = s2.pendingByThread
+                                }
+                            )
+                            False
+                in
+                Expect.all
+                    [ \_ -> Expect.equal 1 (Session.countPendingMessages reloaded.threads)
+                    , \_ -> Expect.equal True (Dict.isEmpty reloaded.pendingByThread)
+                    , \_ -> Expect.notEqual Nothing reloaded.error
+                    ]
+                    ()
+        , test "draft guard expands collapsed chunk holding active composer" <|
+            \_ ->
+                let
+                    ( s1, _ ) =
+                        Session.openChunkNote "c1" sampleSession
+
+                    s2 =
+                        s1
+                            |> Session.setComposerDraft "Hidden draft"
+                            |> Session.toggleChunk "c1"
+
+                    ( s3, _ ) =
+                        Session.startDrag "c1" NewSide 1 False s2
+                in
+                Expect.all
+                    [ \_ -> Expect.equal True (Set.member "c1" s2.collapsedChunks)
+                    , \_ -> Expect.equal False (Set.member "c1" s3.collapsedChunks)
+                    ]
+                    ()
+        , test "resolved thread with unsent note is excluded from Agent Turn until reopened" <|
+            \_ ->
+                let
+                    s1 =
+                        addLineNote sampleSession "Resolved early"
+                            |> Session.toggleResolveThread "th-1"
+
+                    s2 =
+                        Session.toggleResolveThread "th-1" s1
+                in
+                Expect.all
+                    [ \_ -> Expect.equal 0 (Session.countPendingMessages s1.threads)
+                    , \_ -> Expect.equal [] (Prompt.buildTurnPayload s1).threadIds
+                    , \_ -> Expect.equal 1 (Session.countPendingMessages s2.threads)
+                    , \_ -> Expect.equal [ "th-1" ] (Prompt.buildTurnPayload s2).threadIds
                     ]
                     ()
         ]

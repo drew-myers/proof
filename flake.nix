@@ -16,6 +16,7 @@
           packages = [
             pkgs.nodejs_22
             pkgs.esbuild
+            pkgs.typescript
             pkgs.just
             pkgs.elmPackages.elm
             pkgs.elmPackages.elm-format

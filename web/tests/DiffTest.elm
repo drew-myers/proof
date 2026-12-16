@@ -153,6 +153,26 @@ suite =
                     , \d -> Expect.equal True (newNumbersSequential d)
                     ]
                     diff
+        , test "short-circuits fallback quickly when length delta exceeds edit cap with shared prefix and suffix" <|
+            \_ ->
+                let
+                    before =
+                        "header\nold-only\nfooter"
+
+                    after =
+                        ("header" :: (List.range 1 2000 |> List.map (\n -> "new-" ++ String.fromInt n)) ++ [ "footer" ])
+                            |> String.join "\n"
+
+                    diff =
+                        diffLines before after
+                in
+                Expect.all
+                    [ \d -> Expect.equal (Array.toList (splitLines before)) (reconstructOld d)
+                    , \d -> Expect.equal (Array.toList (splitLines after)) (reconstructNew d)
+                    , \d -> Expect.equal True (oldNumbersSequential d)
+                    , \d -> Expect.equal True (newNumbersSequential d)
+                    ]
+                    diff
         , fuzz2 textBufferFuzzer textBufferFuzzer "diff always reproduces both inputs with sequential line numbers" <|
             \before after ->
                 let

@@ -5,11 +5,15 @@ import Diff exposing (DiffLine(..), Side(..))
 import Session
     exposing
         ( Anchor(..)
+        , AnchorPosition(..)
         , Chunk
         , Message(..)
+        , PendingTurnEntry
         , Proposal
+        , ProposalApplicability(..)
         , ProposalChange(..)
         , ProposalDecision(..)
+        , ReplaceBaseline(..)
         , SessionModel
         , Thread
         )
@@ -19,7 +23,7 @@ import Set
 type alias TurnPayload =
     { prompt : String
     , threadIds : List String
-    , pendingByThread : Dict.Dict String (List String)
+    , pendingByThread : Dict.Dict String PendingTurnEntry
     }
 
 
@@ -163,8 +167,11 @@ buildFinishPrompt session =
 formatThreadBlock : Dict.Dict String Chunk -> Thread -> String
 formatThreadBlock chunkMap thread =
     let
+        maybeChunk =
+            Dict.get thread.chunkId chunkMap
+
         chunkHeader =
-            case Dict.get thread.chunkId chunkMap of
+            case maybeChunk of
                 Just chunk ->
                     chunk.title ++ " (" ++ chunk.id ++ ")"
 
@@ -175,7 +182,7 @@ formatThreadBlock chunkMap thread =
             formatAnchorLabel thread.anchor
 
         snippetBlock =
-            case Dict.get thread.chunkId chunkMap of
+            case maybeChunk of
                 Just chunk ->
                     let
                         excerpt =
@@ -196,7 +203,7 @@ formatThreadBlock chunkMap thread =
 
         messagesText =
             thread.messages
-                |> List.map formatMessageLine
+                |> List.map (formatMessageLine maybeChunk thread)
                 |> String.join "\n"
     in
     "### Thread `"
@@ -214,6 +221,11 @@ formatThreadBlock chunkMap thread =
 buildTurnPayload : SessionModel -> TurnPayload
 buildTurnPayload session =
     let
+        chunkMap =
+            session.chunks
+                |> List.map (\c -> ( c.id, c ))
+                |> Dict.fromList
+
         pendingThreads =
             List.filter (\t -> not t.resolved && Session.hasUnsentUserMessage t) session.threads
 
@@ -255,7 +267,16 @@ buildTurnPayload session =
 
         pendingByThread =
             pendingThreads
-                |> List.map (\t -> ( t.id, unsentIdsFor t ))
+                |> List.map
+                    (\t ->
+                        let
+                            rev =
+                                Dict.get t.chunkId chunkMap
+                                    |> Maybe.map .rev
+                                    |> Maybe.withDefault 0
+                        in
+                        ( t.id, { msgIds = unsentIdsFor t, chunkRev = rev } )
+                    )
                 |> Dict.fromList
 
         headerText =
@@ -266,11 +287,6 @@ buildTurnPayload session =
                 ++ ").\n"
                 ++ "Reply to every pending thread below by calling `proof_respond` with matching `threadId` values.\n"
                 ++ "To propose a code edit the user can accept inline, attach a `proposal` (`kind: \"patch\"` with exact `oldText`/`newText` from the current chunk content, or `kind: \"replace_chunk\"` to replace the entire chunk).\n"
-
-        chunkMap =
-            session.chunks
-                |> List.map (\c -> ( c.id, c ))
-                |> Dict.fromList
     in
     { prompt =
         headerText
@@ -282,8 +298,8 @@ buildTurnPayload session =
     }
 
 
-formatProposalSummary : Proposal -> String
-formatProposalSummary prop =
+formatProposalSummary : Maybe Chunk -> Thread -> Proposal -> String
+formatProposalSummary maybeChunk thread prop =
     let
         kindDesc =
             case prop.change of
@@ -291,29 +307,48 @@ formatProposalSummary prop =
                     "patch"
 
                 ReplaceChunkChange rep ->
-                    case rep.base of
-                        Just _ ->
-                            "chunk replacement (diff)"
-
-                        Nothing ->
+                    case rep.baseline of
+                        SetBaseline Nothing ->
                             "chunk replacement (new)"
+
+                        _ ->
+                            "chunk replacement (diff)"
 
         statusDesc =
             case prop.decision of
                 ProposalPending ->
-                    "pending"
+                    case maybeChunk of
+                        Just chunk ->
+                            case Session.evaluateProposal chunk thread prop of
+                                ProposalApplicable _ ->
+                                    "pending"
+
+                                ProposalOutdated ->
+                                    "pending — outdated"
+
+                                ProposalAmbiguous count ->
+                                    "pending — ambiguous (" ++ String.fromInt count ++ " matches)"
+
+                        Nothing ->
+                            "pending"
 
                 ProposalAccepted info ->
                     "ACCEPTED by user at rev " ++ String.fromInt info.appliedAtRev
 
-                ProposalRejected info ->
-                    "REJECTED by user: " ++ info.reason
+                ProposalRejected ->
+                    "REJECTED by user"
+
+                ProposalDismissed ->
+                    "DISMISSED by user"
+
+                ProposalFixRequested ->
+                    "FIX REQUESTED by user"
     in
     "\n  - *Proposed " ++ kindDesc ++ " (" ++ statusDesc ++ ")*"
 
 
-formatMessageLine : Message -> String
-formatMessageLine msg =
+formatMessageLine : Maybe Chunk -> Thread -> Message -> String
+formatMessageLine maybeChunk thread msg =
     case msg of
         UserMessage rec ->
             let
@@ -330,7 +365,7 @@ formatMessageLine msg =
             let
                 proposalSuffix =
                     rec.proposal
-                        |> Maybe.map formatProposalSummary
+                        |> Maybe.map (formatProposalSummary maybeChunk thread)
                         |> Maybe.withDefault ""
             in
             "- **Agent**: " ++ rec.body ++ proposalSuffix
@@ -342,63 +377,83 @@ extractAnchorSnippet chunk anchor =
         ChunkAnchor ->
             ""
 
-        DetachedAnchor info ->
-            info.quotedLines
-                |> List.indexedMap (\i txt -> String.fromInt (info.originalStartLine + i) ++ " - " ++ txt)
-                |> String.join "\n"
-
         LineAnchor info ->
-            let
-                contextRadius =
-                    2
+            case info.position of
+                Detached _ ->
+                    info.origin.quotedLines
+                        |> List.indexedMap (\i txt -> String.fromInt (info.origin.startLine + i) ++ " - " ++ txt)
+                        |> String.join "\n"
 
-                matchesLine line =
+                Attached pos ->
                     let
-                        maybeNum =
-                            case info.side of
-                                OldSide ->
-                                    Diff.oldLineNum line
+                        contextRadius =
+                            2
 
-                                NewSide ->
-                                    Diff.newLineNum line
+                        matchesLine line =
+                            let
+                                maybeNum =
+                                    case info.side of
+                                        OldSide ->
+                                            Diff.oldLineNum line
+
+                                        NewSide ->
+                                            Diff.newLineNum line
+                            in
+                            case maybeNum of
+                                Just n ->
+                                    n >= pos.startLine - contextRadius && n <= pos.endLine + contextRadius
+
+                                Nothing ->
+                                    False
+
+                        formatLine line =
+                            let
+                                marker =
+                                    case line of
+                                        Context _ _ _ ->
+                                            " "
+
+                                        Removed _ _ ->
+                                            "-"
+
+                                        Added _ _ ->
+                                            "+"
+
+                                numStr =
+                                    (case info.side of
+                                        OldSide ->
+                                            Diff.oldLineNum line
+
+                                        NewSide ->
+                                            Diff.newLineNum line
+                                    )
+                                        |> Maybe.map String.fromInt
+                                        |> Maybe.withDefault " "
+                            in
+                            numStr ++ " " ++ marker ++ " " ++ Diff.lineText line
                     in
-                    case maybeNum of
-                        Just n ->
-                            n >= info.startLine - contextRadius && n <= info.endLine + contextRadius
+                    chunk.lines
+                        |> List.filter matchesLine
+                        |> List.map formatLine
+                        |> String.join "\n"
 
-                        Nothing ->
-                            False
 
-                formatLine line =
-                    let
-                        marker =
-                            case line of
-                                Context _ _ _ ->
-                                    " "
+formatLineRange : Side -> Int -> Int -> String
+formatLineRange side startLine endLine =
+    let
+        sidePrefix =
+            case side of
+                OldSide ->
+                    "old "
 
-                                Removed _ _ ->
-                                    "-"
+                NewSide ->
+                    ""
+    in
+    if startLine == endLine then
+        sidePrefix ++ "L" ++ String.fromInt startLine
 
-                                Added _ _ ->
-                                    "+"
-
-                        numStr =
-                            (case info.side of
-                                OldSide ->
-                                    Diff.oldLineNum line
-
-                                NewSide ->
-                                    Diff.newLineNum line
-                            )
-                                |> Maybe.map String.fromInt
-                                |> Maybe.withDefault " "
-                    in
-                    numStr ++ " " ++ marker ++ " " ++ Diff.lineText line
-            in
-            chunk.lines
-                |> List.filter matchesLine
-                |> List.map formatLine
-                |> String.join "\n"
+    else
+        sidePrefix ++ "L" ++ String.fromInt startLine ++ "-L" ++ String.fromInt endLine
 
 
 formatAnchorLabel : Anchor -> String
@@ -408,36 +463,9 @@ formatAnchorLabel anchor =
             "chunk"
 
         LineAnchor info ->
-            let
-                sidePrefix =
-                    case info.side of
-                        OldSide ->
-                            "old "
+            case info.position of
+                Attached pos ->
+                    formatLineRange info.side pos.startLine pos.endLine
 
-                        NewSide ->
-                            ""
-            in
-            if info.startLine == info.endLine then
-                sidePrefix ++ "L" ++ String.fromInt info.startLine
-
-            else
-                sidePrefix ++ "L" ++ String.fromInt info.startLine ++ "-L" ++ String.fromInt info.endLine
-
-        DetachedAnchor info ->
-            let
-                sidePrefix =
-                    case info.originalSide of
-                        OldSide ->
-                            "old "
-
-                        NewSide ->
-                            ""
-
-                range =
-                    if info.originalStartLine == info.originalEndLine then
-                        sidePrefix ++ "L" ++ String.fromInt info.originalStartLine
-
-                    else
-                        sidePrefix ++ "L" ++ String.fromInt info.originalStartLine ++ "-L" ++ String.fromInt info.originalEndLine
-            in
-            range ++ " · removed"
+                Detached _ ->
+                    formatLineRange info.side info.origin.startLine info.origin.endLine ++ " · detached"

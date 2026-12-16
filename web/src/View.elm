@@ -21,6 +21,7 @@ import Prompt
 import Session
     exposing
         ( Anchor(..)
+        , AnchorPosition(..)
         , Chunk
         , ChunkHighlights
         , Interaction(..)
@@ -29,6 +30,7 @@ import Session
         , ProposalApplicability(..)
         , ProposalChange(..)
         , ProposalDecision(..)
+        , ReplaceBaseline(..)
         , SessionModel
         , SyntaxToken
         , Thread
@@ -59,6 +61,7 @@ type alias Handlers msg =
     , onSubmitRejectProposal : msg
     , onSubmitRejectProposalAndSend : msg
     , onCancelRejectProposal : msg
+    , onDismissProposal : String -> String -> msg
     , onRequestProposalFix : String -> String -> msg
     , onToggleTheme : msg
     , onDismissError : msg
@@ -235,7 +238,7 @@ viewChunk handlers session index chunk =
             String.fromInt (index + 1)
 
         indexed =
-            Session.indexThreadsForChunk chunk.id session.threads
+            Session.indexThreadsForChunk chunk session.threads
 
         allChunkThreads =
             List.filter (\t -> t.chunkId == chunk.id) session.threads
@@ -249,7 +252,7 @@ viewChunk handlers session index chunk =
         maybeChunkComposer =
             case maybeComposer of
                 Just comp ->
-                    if comp.chunkId == chunk.id && comp.anchor == ChunkAnchor then
+                    if comp.chunkId == chunk.id && not (Session.isAnchorAttachedToRow chunk comp.anchor) then
                         Just comp
 
                     else
@@ -443,13 +446,18 @@ composerEndingAt maybeComposer chunkId ( side, lineNum ) =
             if comp.chunkId == chunkId then
                 case comp.anchor of
                     LineAnchor info ->
-                        if info.side == side && info.endLine == lineNum then
-                            Just comp
+                        case info.position of
+                            Attached pos ->
+                                if info.side == side && pos.endLine == lineNum then
+                                    Just comp
 
-                        else
-                            Nothing
+                                else
+                                    Nothing
 
-                    _ ->
+                            Detached _ ->
+                                Nothing
+
+                    ChunkAnchor ->
                         Nothing
 
             else
@@ -568,13 +576,20 @@ viewDiffRow handlers session chunk isDiff threadsByRow maybeHighlights maybeComp
         drawerClosing =
             List.isEmpty anchoredThreads
                 && (maybeInlineComposer |> Maybe.map .closing |> Maybe.withDefault False)
+
+        widgetKey =
+            if List.isEmpty anchoredThreads then
+                "widgets-composer-" ++ rowKey
+
+            else
+                "widgets-" ++ String.join "," (List.map .id anchoredThreads)
     in
     if List.isEmpty inlineWidgets then
         [ codeRow ]
 
     else
         [ codeRow
-        , ( "widgets-" ++ rowKey
+        , ( widgetKey
           , tr [ class "inline-widget-row" ]
                 [ td [ colspan colSpanCount, class "inline-widget-cell" ]
                     [ div
@@ -701,18 +716,24 @@ viewThread handlers session chunk thread =
 
         detachedQuote =
             case thread.anchor of
-                DetachedAnchor info ->
-                    if List.isEmpty info.quotedLines then
-                        text ""
+                LineAnchor info ->
+                    case info.position of
+                        Detached _ ->
+                            if List.isEmpty info.origin.quotedLines then
+                                text ""
 
-                    else
-                        div [ class "detached-quote" ]
-                            [ div [ class "detached-quote-label" ] [ text "Original lines (removed)" ]
-                            , pre [ class "detached-quote-code" ]
-                                [ code [] [ text (String.join "\n" info.quotedLines) ] ]
-                            ]
+                            else
+                                div [ class "detached-quote" ]
+                                    [ div [ class "detached-quote-label" ]
+                                        [ text ("Original lines (rev " ++ String.fromInt info.origin.rev ++ " · detached)") ]
+                                    , pre [ class "detached-quote-code" ]
+                                        [ code [] [ text (String.join "\n" info.origin.quotedLines) ] ]
+                                    ]
 
-                _ ->
+                        Attached _ ->
+                            text ""
+
+                ChunkAnchor ->
                     text ""
     in
     div
@@ -861,30 +882,35 @@ viewProposal handlers session chunk thread msgId proposal =
             session.turnState /= Idle
 
         applicability =
-            Session.evaluateProposal chunk thread.anchor proposal
+            Session.evaluateProposal chunk thread proposal
 
         headerLabel =
             case ( proposal.change, proposal.decision, applicability ) of
-                ( PatchChange _, ProposalPending, PatchApplicable match ) ->
-                    if match.startLine == match.endLine then
-                        "Proposed edit · L" ++ String.fromInt match.startLine
+                ( PatchChange _, ProposalPending, ProposalApplicable info ) ->
+                    case info.lineRange of
+                        Just ( startLine, endLine ) ->
+                            if startLine == endLine then
+                                "Proposed edit · L" ++ String.fromInt startLine
 
-                    else
-                        "Proposed edit · L"
-                            ++ String.fromInt match.startLine
-                            ++ "–L"
-                            ++ String.fromInt match.endLine
+                            else
+                                "Proposed edit · L"
+                                    ++ String.fromInt startLine
+                                    ++ "–L"
+                                    ++ String.fromInt endLine
+
+                        Nothing ->
+                            "Proposed edit"
 
                 ( PatchChange _, _, _ ) ->
                     "Proposed edit"
 
                 ( ReplaceChunkChange rep, _, _ ) ->
-                    case rep.base of
-                        Just _ ->
-                            "Proposed chunk rewrite · diff"
-
-                        Nothing ->
+                    case rep.baseline of
+                        SetBaseline Nothing ->
                             "Proposed chunk rewrite · new"
+
+                        _ ->
+                            "Proposed chunk rewrite · diff"
 
         statusBadge =
             case proposal.decision of
@@ -892,9 +918,17 @@ viewProposal handlers session chunk thread msgId proposal =
                     span [ class "proposal-status proposal-status-accepted" ]
                         [ text ("accepted · rev " ++ String.fromInt info.appliedAtRev) ]
 
-                ProposalRejected _ ->
+                ProposalRejected ->
                     span [ class "proposal-status proposal-status-rejected" ]
                         [ text "rejected" ]
+
+                ProposalDismissed ->
+                    span [ class "proposal-status proposal-status-rejected" ]
+                        [ text "dismissed" ]
+
+                ProposalFixRequested ->
+                    span [ class "proposal-status proposal-status-rejected" ]
+                        [ text "fix requested" ]
 
                 ProposalPending ->
                     case applicability of
@@ -906,38 +940,52 @@ viewProposal handlers session chunk thread msgId proposal =
                             span [ class "proposal-status proposal-status-outdated" ]
                                 [ text ("matched " ++ String.fromInt count ++ " places") ]
 
-                        _ ->
+                        ProposalApplicable _ ->
                             text ""
 
-        previewDiffLines =
-            case proposal.change of
-                PatchChange patch ->
-                    Diff.diffLines patch.oldText patch.newText
+        baselineNotice =
+            case ( proposal.decision, applicability ) of
+                ( ProposalPending, ProposalApplicable info ) ->
+                    case info.baselineNote of
+                        Just noteText ->
+                            div [ class "proposal-baseline-note" ] [ text noteText ]
 
-                ReplaceChunkChange rep ->
-                    case ( proposal.decision, applicability ) of
-                        ( ProposalPending, ReplaceApplicable ) ->
-                            Diff.diffLines chunk.current rep.current
+                        Nothing ->
+                            text ""
 
-                        _ ->
-                            case rep.base of
-                                Just b ->
-                                    Diff.diffLines b rep.current
-
-                                Nothing ->
-                                    Diff.newLines rep.current
+                _ ->
+                    text ""
 
         previewBody =
             case proposal.change of
+                PatchChange patch ->
+                    Lazy.lazy2 viewProposalDiff patch.oldText patch.newText
+
                 ReplaceChunkChange rep ->
-                    if proposal.decision == ProposalPending && applicability == ReplaceApplicable && chunk.current == rep.current then
-                        div [ class "proposal-note" ] [ text "Updates chunk diff baseline without changing current text." ]
+                    case ( proposal.decision, applicability ) of
+                        ( ProposalPending, ProposalApplicable _ ) ->
+                            if chunk.current == rep.current then
+                                div [ class "proposal-note" ] [ text "Updates chunk diff baseline without changing current text." ]
 
-                    else
-                        viewProposalDiff previewDiffLines
+                            else
+                                Lazy.lazy2 viewProposalDiff chunk.current rep.current
 
-                PatchChange _ ->
-                    viewProposalDiff previewDiffLines
+                        _ ->
+                            let
+                                lineCount =
+                                    Diff.splitLines rep.current |> Array.length
+
+                                countLabel =
+                                    String.fromInt lineCount
+                                        ++ (if lineCount == 1 then
+                                                " line"
+
+                                            else
+                                                " lines"
+                                           )
+                            in
+                            div [ class "proposal-summary" ]
+                                [ text ("Full chunk rewrite (" ++ countLabel ++ ")") ]
 
         activeReject =
             case session.interaction of
@@ -953,12 +1001,6 @@ viewProposal handlers session chunk thread msgId proposal =
 
         footer =
             case proposal.decision of
-                ProposalAccepted _ ->
-                    text ""
-
-                ProposalRejected _ ->
-                    text ""
-
                 ProposalPending ->
                     case activeReject of
                         Just rej ->
@@ -998,25 +1040,7 @@ viewProposal handlers session chunk thread msgId proposal =
 
                         Nothing ->
                             case applicability of
-                                PatchApplicable _ ->
-                                    div [ class "proposal-actions" ]
-                                        [ button
-                                            [ type_ "button"
-                                            , class "btn btn-subtle"
-                                            , disabled isBusy
-                                            , onClick (handlers.onStartRejectProposal thread.id msgId)
-                                            ]
-                                            [ text "Reject" ]
-                                        , button
-                                            [ type_ "button"
-                                            , class "btn btn-accept"
-                                            , disabled isBusy
-                                            , onClick (handlers.onAcceptProposal thread.id msgId)
-                                            ]
-                                            [ text "Accept" ]
-                                        ]
-
-                                ReplaceApplicable ->
+                                ProposalApplicable _ ->
                                     div [ class "proposal-actions" ]
                                         [ button
                                             [ type_ "button"
@@ -1041,6 +1065,13 @@ viewProposal handlers session chunk thread msgId proposal =
                                         , div [ class "proposal-actions" ]
                                             [ button
                                                 [ type_ "button"
+                                                , class "btn btn-subtle"
+                                                , disabled isBusy
+                                                , onClick (handlers.onDismissProposal thread.id msgId)
+                                                ]
+                                                [ text "Dismiss" ]
+                                            , button
+                                                [ type_ "button"
                                                 , class "btn btn-secondary"
                                                 , disabled isBusy
                                                 , onClick (handlers.onRequestProposalFix thread.id msgId)
@@ -1056,6 +1087,13 @@ viewProposal handlers session chunk thread msgId proposal =
                                         , div [ class "proposal-actions" ]
                                             [ button
                                                 [ type_ "button"
+                                                , class "btn btn-subtle"
+                                                , disabled isBusy
+                                                , onClick (handlers.onDismissProposal thread.id msgId)
+                                                ]
+                                                [ text "Dismiss" ]
+                                            , button
+                                                [ type_ "button"
                                                 , class "btn btn-secondary"
                                                 , disabled isBusy
                                                 , onClick (handlers.onRequestProposalFix thread.id msgId)
@@ -1063,6 +1101,9 @@ viewProposal handlers session chunk thread msgId proposal =
                                                 [ text "Request fix" ]
                                             ]
                                         ]
+
+                _ ->
+                    text ""
 
         isDecided =
             proposal.decision /= ProposalPending
@@ -1080,12 +1121,12 @@ viewProposal handlers session chunk thread msgId proposal =
                         False
               )
             , ( "proposal-card-rejected"
-              , case proposal.decision of
-                    ProposalRejected _ ->
-                        True
-
-                    _ ->
-                        False
+              , proposal.decision
+                    == ProposalRejected
+                    || proposal.decision
+                    == ProposalDismissed
+                    || proposal.decision
+                    == ProposalFixRequested
               )
             ]
         ]
@@ -1093,17 +1134,18 @@ viewProposal handlers session chunk thread msgId proposal =
             [ span [ class "proposal-title" ] [ text headerLabel ]
             , statusBadge
             ]
+        , baselineNotice
         , previewBody
         , footer
         ]
 
 
-viewProposalDiff : List DiffLine -> Html msg
-viewProposalDiff lines =
+viewProposalDiff : String -> String -> Html msg
+viewProposalDiff oldText newText =
     div [ class "proposal-diff-scroll" ]
         [ table [ class "proposal-diff-table" ]
             [ Html.tbody []
-                (List.map viewProposalDiffRow lines)
+                (List.map viewProposalDiffRow (Diff.diffLines oldText newText))
             ]
         ]
 

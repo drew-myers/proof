@@ -16,16 +16,19 @@ import Session
         ( AgentResponsePayload
         , AgentStatus(..)
         , Anchor(..)
+        , AnchorOrigin
+        , AnchorPosition(..)
         , Chunk
         , ChunkHighlights
         , InitPayload
         , Message(..)
+        , PendingTurnEntry
         , PersistedChunk
         , PersistedState
         , Proposal
         , ProposalChange(..)
         , ProposalDecision(..)
-        , ProposalInput(..)
+        , ReplaceBaseline(..)
         , SessionEvent(..)
         , SessionModel
         , StatusPayload
@@ -39,6 +42,30 @@ import Set
 andMap : Decoder a -> Decoder (a -> b) -> Decoder b
 andMap =
     Decode.map2 (|>)
+
+
+{-| Decode an optional field strictly: missing or null succeeds with Nothing,
+while a present field with invalid shape fails decoding instead of silently
+falling back.
+-}
+optionalField : String -> Decoder a -> Decoder (Maybe a)
+optionalField name decoder =
+    Decode.dict Decode.value
+        |> Decode.andThen
+            (\obj ->
+                case Dict.get name obj of
+                    Nothing ->
+                        Decode.succeed Nothing
+
+                    Just _ ->
+                        Decode.field name (Decode.nullable decoder)
+            )
+
+
+optionalFieldWithDefault : String -> a -> Decoder a -> Decoder a
+optionalFieldWithDefault name defaultValue decoder =
+    optionalField name decoder
+        |> Decode.map (Maybe.withDefault defaultValue)
 
 
 initPayloadDecoder : Decoder InitPayload
@@ -93,7 +120,7 @@ rawChunkDecoder =
                             )
                             (Decode.field "id" Decode.string)
                             (Decode.field "title" Decode.string)
-                            (Decode.maybe (Decode.field "language" Decode.string))
+                            (optionalField "language" Decode.string)
                             (Decode.field "before" Decode.string)
                             (Decode.field "after" Decode.string)
 
@@ -109,7 +136,7 @@ rawChunkDecoder =
                             )
                             (Decode.field "id" Decode.string)
                             (Decode.field "title" Decode.string)
-                            (Decode.maybe (Decode.field "language" Decode.string))
+                            (optionalField "language" Decode.string)
                             (Decode.field "content" Decode.string)
 
                     other ->
@@ -182,18 +209,18 @@ threadReplyDecoder =
     Decode.map3 ThreadReply
         (Decode.field "threadId" Decode.string)
         (Decode.field "body" Decode.string)
-        (Decode.maybe (Decode.field "proposal" proposalInputDecoder))
+        (optionalField "proposal" wireProposalChangeDecoder)
 
 
-proposalInputDecoder : Decoder ProposalInput
-proposalInputDecoder =
+wireProposalChangeDecoder : Decoder ProposalChange
+wireProposalChangeDecoder =
     Decode.field "kind" Decode.string
         |> Decode.andThen
             (\kind ->
                 case kind of
                     "patch" ->
                         Decode.map2
-                            (\oldText newText -> PatchProposalInput { oldText = oldText, newText = newText })
+                            (\oldText newText -> PatchChange { oldText = oldText, newText = newText })
                             (Decode.field "oldText" Decode.string)
                             (Decode.field "newText" Decode.string)
 
@@ -204,16 +231,28 @@ proposalInputDecoder =
                                     case modeStr of
                                         "diff" ->
                                             Decode.map2
-                                                (\before after ->
-                                                    ReplaceChunkProposalInput { base = Just before, current = after }
+                                                (\maybeBefore after ->
+                                                    ReplaceChunkChange
+                                                        { baseline =
+                                                            case maybeBefore of
+                                                                Just b ->
+                                                                    SetBaseline (Just b)
+
+                                                                Nothing ->
+                                                                    KeepBaseline
+                                                        , current = after
+                                                        }
                                                 )
-                                                (Decode.field "before" Decode.string)
+                                                (optionalField "before" Decode.string)
                                                 (Decode.field "after" Decode.string)
 
                                         "new" ->
                                             Decode.map
                                                 (\content ->
-                                                    ReplaceChunkProposalInput { base = Nothing, current = content }
+                                                    ReplaceChunkChange
+                                                        { baseline = SetBaseline Nothing
+                                                        , current = content
+                                                        }
                                                 )
                                                 (Decode.field "content" Decode.string)
 
@@ -243,6 +282,25 @@ persistedChunkDecoder =
         (Decode.field "rev" Decode.int)
 
 
+encodePendingTurnEntry : PendingTurnEntry -> Encode.Value
+encodePendingTurnEntry entry =
+    Encode.object
+        [ ( "msgIds", Encode.list Encode.string entry.msgIds )
+        , ( "chunkRev", Encode.int entry.chunkRev )
+        ]
+
+
+pendingTurnEntryDecoder : Decoder PendingTurnEntry
+pendingTurnEntryDecoder =
+    Decode.oneOf
+        [ Decode.map2 PendingTurnEntry
+            (Decode.field "msgIds" (Decode.list Decode.string))
+            (Decode.field "chunkRev" Decode.int)
+        , Decode.list Decode.string
+            |> Decode.map (\ids -> { msgIds = ids, chunkRev = -1 })
+        ]
+
+
 encodePersistedState : SessionModel -> Encode.Value
 encodePersistedState session =
     let
@@ -257,12 +315,11 @@ encodePersistedState session =
         , ( "threads", Encode.list encodeThread session.threads )
         , ( "nextThreadNum", Encode.int session.nextThreadNum )
         , ( "nextMsgNum", Encode.int session.nextMsgNum )
-        , ( "nextProposalNum", Encode.int session.nextProposalNum )
         , ( "lastAppliedSeq", Encode.int session.lastAppliedSeq )
         , ( "replyDrafts", Encode.dict identity Encode.string session.replyDrafts )
         , ( "collapsedChunks", Encode.list Encode.string (Set.toList session.collapsedChunks) )
         , ( "collapsedThreads", Encode.list Encode.string (Set.toList session.collapsedThreads) )
-        , ( "pendingByThread", Encode.dict identity (Encode.list Encode.string) session.pendingByThread )
+        , ( "pendingByThread", Encode.dict identity encodePendingTurnEntry session.pendingByThread )
         ]
 
 
@@ -274,31 +331,15 @@ decodePersistedState raw =
 persistedStateDecoder : Decoder PersistedState
 persistedStateDecoder =
     Decode.succeed PersistedState
-        |> andMap
-            (Decode.maybe (Decode.field "chunkEdits" (Decode.dict persistedChunkDecoder))
-                |> Decode.map (Maybe.withDefault Dict.empty)
-            )
+        |> andMap (optionalFieldWithDefault "chunkEdits" Dict.empty (Decode.dict persistedChunkDecoder))
         |> andMap (Decode.field "threads" (Decode.list threadDecoder))
         |> andMap (Decode.field "nextThreadNum" Decode.int)
         |> andMap (Decode.field "nextMsgNum" Decode.int)
-        |> andMap
-            (Decode.maybe (Decode.field "nextProposalNum" Decode.int)
-                |> Decode.map (Maybe.withDefault 1)
-            )
         |> andMap (Decode.field "lastAppliedSeq" Decode.int)
         |> andMap (Decode.field "replyDrafts" (Decode.dict Decode.string))
-        |> andMap
-            (Decode.maybe (Decode.field "collapsedChunks" (Decode.list Decode.string))
-                |> Decode.map (Maybe.withDefault [] >> Set.fromList)
-            )
-        |> andMap
-            (Decode.maybe (Decode.field "collapsedThreads" (Decode.list Decode.string))
-                |> Decode.map (Maybe.withDefault [] >> Set.fromList)
-            )
-        |> andMap
-            (Decode.maybe (Decode.field "pendingByThread" (Decode.dict (Decode.list Decode.string)))
-                |> Decode.map (Maybe.withDefault Dict.empty)
-            )
+        |> andMap (optionalFieldWithDefault "collapsedChunks" [] (Decode.list Decode.string) |> Decode.map Set.fromList)
+        |> andMap (optionalFieldWithDefault "collapsedThreads" [] (Decode.list Decode.string) |> Decode.map Set.fromList)
+        |> andMap (optionalFieldWithDefault "pendingByThread" Dict.empty (Decode.dict pendingTurnEntryDecoder))
 
 
 encodeThread : Thread -> Encode.Value
@@ -318,9 +359,7 @@ threadDecoder =
         (Decode.field "id" Decode.string)
         (Decode.field "chunkId" Decode.string)
         (Decode.field "anchor" anchorDecoder)
-        (Decode.maybe (Decode.field "resolved" Decode.bool)
-            |> Decode.map (Maybe.withDefault False)
-        )
+        (optionalFieldWithDefault "resolved" False Decode.bool)
         (Decode.field "messages" (Decode.list messageDecoder))
 
 
@@ -336,6 +375,62 @@ encodeSide side =
         )
 
 
+encodeAnchorOrigin : AnchorOrigin -> Encode.Value
+encodeAnchorOrigin origin =
+    Encode.object
+        [ ( "rev", Encode.int origin.rev )
+        , ( "startLine", Encode.int origin.startLine )
+        , ( "endLine", Encode.int origin.endLine )
+        , ( "quotedLines", Encode.list Encode.string origin.quotedLines )
+        ]
+
+
+anchorOriginDecoder : Decoder AnchorOrigin
+anchorOriginDecoder =
+    Decode.map4 AnchorOrigin
+        (Decode.field "rev" Decode.int)
+        (Decode.field "startLine" Decode.int)
+        (Decode.field "endLine" Decode.int)
+        (Decode.field "quotedLines" (Decode.list Decode.string))
+
+
+encodeAnchorPosition : AnchorPosition -> Encode.Value
+encodeAnchorPosition pos =
+    case pos of
+        Attached span ->
+            Encode.object
+                [ ( "state", Encode.string "attached" )
+                , ( "startLine", Encode.int span.startLine )
+                , ( "endLine", Encode.int span.endLine )
+                ]
+
+        Detached info ->
+            Encode.object
+                [ ( "state", Encode.string "detached" )
+                , ( "atRev", Encode.int info.atRev )
+                ]
+
+
+anchorPositionDecoder : Decoder AnchorPosition
+anchorPositionDecoder =
+    Decode.field "state" Decode.string
+        |> Decode.andThen
+            (\state ->
+                case state of
+                    "attached" ->
+                        Decode.map2 (\s e -> Attached { startLine = s, endLine = e })
+                            (Decode.field "startLine" Decode.int)
+                            (Decode.field "endLine" Decode.int)
+
+                    "detached" ->
+                        Decode.map (\r -> Detached { atRev = r })
+                            (Decode.field "atRev" Decode.int)
+
+                    other ->
+                        Decode.fail ("Unknown anchor position state: " ++ other)
+            )
+
+
 encodeAnchor : Anchor -> Encode.Value
 encodeAnchor anchor =
     case anchor of
@@ -346,21 +441,8 @@ encodeAnchor anchor =
             Encode.object
                 [ ( "kind", Encode.string "lines" )
                 , ( "side", encodeSide info.side )
-                , ( "startLine", Encode.int info.startLine )
-                , ( "endLine", Encode.int info.endLine )
-                , ( "quotedLines", Encode.list Encode.string info.quotedLines )
-                , ( "chunkRev", Encode.int info.chunkRev )
-                ]
-
-        DetachedAnchor info ->
-            Encode.object
-                [ ( "kind", Encode.string "detached" )
-                , ( "originalSide", encodeSide info.originalSide )
-                , ( "originalStartLine", Encode.int info.originalStartLine )
-                , ( "originalEndLine", Encode.int info.originalEndLine )
-                , ( "quotedLines", Encode.list Encode.string info.quotedLines )
-                , ( "originalRev", Encode.int info.originalRev )
-                , ( "detachedAtRev", Encode.int info.detachedAtRev )
+                , ( "origin", encodeAnchorOrigin info.origin )
+                , ( "position", encodeAnchorPosition info.position )
                 ]
 
 
@@ -374,50 +456,54 @@ anchorDecoder =
                         Decode.succeed ChunkAnchor
 
                     "lines" ->
-                        Decode.map5
-                            (\side startLine endLine quotedLines chunkRev ->
-                                LineAnchor
-                                    { side = side
-                                    , startLine = startLine
-                                    , endLine = endLine
-                                    , quotedLines = quotedLines
-                                    , chunkRev = chunkRev
-                                    }
-                            )
-                            (Decode.field "side" sideDecoder)
-                            (Decode.field "startLine" Decode.int)
-                            (Decode.field "endLine" Decode.int)
-                            (Decode.maybe (Decode.field "quotedLines" (Decode.list Decode.string))
-                                |> Decode.map (Maybe.withDefault [])
-                            )
-                            (Decode.maybe (Decode.field "chunkRev" Decode.int)
-                                |> Decode.map (Maybe.withDefault 0)
-                            )
+                        Decode.oneOf
+                            [ Decode.map3
+                                (\side origin position ->
+                                    LineAnchor { side = side, origin = origin, position = position }
+                                )
+                                (Decode.field "side" sideDecoder)
+                                (Decode.field "origin" anchorOriginDecoder)
+                                (Decode.field "position" anchorPositionDecoder)
+                            , Decode.map5
+                                (\side startLine endLine quotedLines chunkRev ->
+                                    LineAnchor
+                                        { side = side
+                                        , origin =
+                                            { rev = chunkRev
+                                            , startLine = startLine
+                                            , endLine = endLine
+                                            , quotedLines = quotedLines
+                                            }
+                                        , position = Attached { startLine = startLine, endLine = endLine }
+                                        }
+                                )
+                                (Decode.field "side" sideDecoder)
+                                (Decode.field "startLine" Decode.int)
+                                (Decode.field "endLine" Decode.int)
+                                (optionalFieldWithDefault "quotedLines" [] (Decode.list Decode.string))
+                                (optionalFieldWithDefault "chunkRev" 0 Decode.int)
+                            ]
 
                     "detached" ->
                         Decode.map6
                             (\originalSide originalStartLine originalEndLine quotedLines originalRev detachedAtRev ->
-                                DetachedAnchor
-                                    { originalSide = originalSide
-                                    , originalStartLine = originalStartLine
-                                    , originalEndLine = originalEndLine
-                                    , quotedLines = quotedLines
-                                    , originalRev = originalRev
-                                    , detachedAtRev = detachedAtRev
+                                LineAnchor
+                                    { side = originalSide
+                                    , origin =
+                                        { rev = originalRev
+                                        , startLine = originalStartLine
+                                        , endLine = originalEndLine
+                                        , quotedLines = quotedLines
+                                        }
+                                    , position = Detached { atRev = detachedAtRev }
                                     }
                             )
                             (Decode.field "originalSide" sideDecoder)
                             (Decode.field "originalStartLine" Decode.int)
                             (Decode.field "originalEndLine" Decode.int)
-                            (Decode.maybe (Decode.field "quotedLines" (Decode.list Decode.string))
-                                |> Decode.map (Maybe.withDefault [])
-                            )
-                            (Decode.maybe (Decode.field "originalRev" Decode.int)
-                                |> Decode.map (Maybe.withDefault 0)
-                            )
-                            (Decode.maybe (Decode.field "detachedAtRev" Decode.int)
-                                |> Decode.map (Maybe.withDefault 0)
-                            )
+                            (optionalFieldWithDefault "quotedLines" [] (Decode.list Decode.string))
+                            (optionalFieldWithDefault "originalRev" 0 Decode.int)
+                            (optionalFieldWithDefault "detachedAtRev" 0 Decode.int)
 
                     other ->
                         Decode.fail ("Unknown anchor kind: " ++ other)
@@ -444,8 +530,8 @@ sideDecoder =
 encodeProposal : Proposal -> Encode.Value
 encodeProposal prop =
     Encode.object
-        [ ( "id", Encode.string prop.id )
-        , ( "change", encodeProposalChange prop.change )
+        [ ( "change", encodeProposalChange prop.change )
+        , ( "targetRev", Encode.int prop.targetRev )
         , ( "decision", encodeProposalDecision prop.decision )
         ]
 
@@ -453,9 +539,39 @@ encodeProposal prop =
 proposalDecoder : Decoder Proposal
 proposalDecoder =
     Decode.map3 Proposal
-        (Decode.field "id" Decode.string)
-        (Decode.field "change" proposalChangeDecoder)
+        (Decode.field "change" persistedProposalChangeDecoder)
+        (optionalFieldWithDefault "targetRev" -1 Decode.int)
         (Decode.field "decision" proposalDecisionDecoder)
+
+
+encodeReplaceBaseline : ReplaceBaseline -> Encode.Value
+encodeReplaceBaseline baseline =
+    case baseline of
+        KeepBaseline ->
+            Encode.object [ ( "mode", Encode.string "keep" ) ]
+
+        SetBaseline maybeBase ->
+            Encode.object
+                [ ( "mode", Encode.string "set" )
+                , ( "value", Maybe.map Encode.string maybeBase |> Maybe.withDefault Encode.null )
+                ]
+
+
+replaceBaselineDecoder : Decoder ReplaceBaseline
+replaceBaselineDecoder =
+    Decode.field "mode" Decode.string
+        |> Decode.andThen
+            (\mode ->
+                case mode of
+                    "keep" ->
+                        Decode.succeed KeepBaseline
+
+                    "set" ->
+                        Decode.map SetBaseline (Decode.field "value" (Decode.nullable Decode.string))
+
+                    other ->
+                        Decode.fail ("Unknown replace baseline mode: " ++ other)
+            )
 
 
 encodeProposalChange : ProposalChange -> Encode.Value
@@ -471,14 +587,13 @@ encodeProposalChange change =
         ReplaceChunkChange rep ->
             Encode.object
                 [ ( "kind", Encode.string "replace_chunk" )
-                , ( "base", Maybe.map Encode.string rep.base |> Maybe.withDefault Encode.null )
+                , ( "baseline", encodeReplaceBaseline rep.baseline )
                 , ( "current", Encode.string rep.current )
-                , ( "targetRev", Encode.int rep.targetRev )
                 ]
 
 
-proposalChangeDecoder : Decoder ProposalChange
-proposalChangeDecoder =
+persistedProposalChangeDecoder : Decoder ProposalChange
+persistedProposalChangeDecoder =
     Decode.field "kind" Decode.string
         |> Decode.andThen
             (\kind ->
@@ -490,17 +605,15 @@ proposalChangeDecoder =
                             (Decode.field "newText" Decode.string)
 
                     "replace_chunk" ->
-                        Decode.map3
-                            (\base current targetRev ->
+                        Decode.map2
+                            (\baseline current ->
                                 ReplaceChunkChange
-                                    { base = base
+                                    { baseline = baseline
                                     , current = current
-                                    , targetRev = targetRev
                                     }
                             )
-                            (Decode.field "base" (Decode.nullable Decode.string))
+                            (Decode.field "baseline" replaceBaselineDecoder)
                             (Decode.field "current" Decode.string)
-                            (Decode.field "targetRev" Decode.int)
 
                     other ->
                         Decode.fail ("Unknown persisted proposal kind: " ++ other)
@@ -519,11 +632,14 @@ encodeProposalDecision decision =
                 , ( "appliedAtRev", Encode.int info.appliedAtRev )
                 ]
 
-        ProposalRejected info ->
-            Encode.object
-                [ ( "state", Encode.string "rejected" )
-                , ( "reason", Encode.string info.reason )
-                ]
+        ProposalRejected ->
+            Encode.object [ ( "state", Encode.string "rejected" ) ]
+
+        ProposalDismissed ->
+            Encode.object [ ( "state", Encode.string "dismissed" ) ]
+
+        ProposalFixRequested ->
+            Encode.object [ ( "state", Encode.string "fix_requested" ) ]
 
 
 proposalDecisionDecoder : Decoder ProposalDecision
@@ -540,8 +656,13 @@ proposalDecisionDecoder =
                             (Decode.field "appliedAtRev" Decode.int)
 
                     "rejected" ->
-                        Decode.map (\reason -> ProposalRejected { reason = reason })
-                            (Decode.field "reason" Decode.string)
+                        Decode.succeed ProposalRejected
+
+                    "dismissed" ->
+                        Decode.succeed ProposalDismissed
+
+                    "fix_requested" ->
+                        Decode.succeed ProposalFixRequested
 
                     other ->
                         Decode.fail ("Unknown proposal decision state: " ++ other)
@@ -594,7 +715,7 @@ messageDecoder =
                             )
                             (Decode.field "id" Decode.string)
                             (Decode.field "body" Decode.string)
-                            (Decode.maybe (Decode.field "proposal" proposalDecoder))
+                            (optionalField "proposal" proposalDecoder)
 
                     other ->
                         Decode.fail ("Unknown message author: " ++ other)

@@ -1300,6 +1300,10 @@ body {
   vertical-align: top;
 }
 
+.proposal-diff-code .code-pre {
+  min-height: 1.55em;
+}
+
 .proposal-diff-table .diff-added .proposal-diff-marker,
 .proposal-diff-table .diff-added .proposal-diff-code {
   background: var(--add-bg);
@@ -1318,12 +1322,22 @@ body {
   color: var(--del-ink);
 }
 
-.proposal-note {
-  padding: 10px 12px;
+.proposal-note,
+.proposal-summary {
+  padding: 9px 12px;
   font-family: var(--serif);
   font-style: italic;
   font-size: 14px;
   color: var(--ink-soft);
+}
+
+.proposal-baseline-note {
+  padding: 6px 12px;
+  border-bottom: 1px dotted var(--rule);
+  font-family: var(--sans);
+  font-size: 11px;
+  letter-spacing: 0.03em;
+  color: var(--accent);
 }
 
 .proposal-actions {

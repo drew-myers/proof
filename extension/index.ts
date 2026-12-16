@@ -83,6 +83,11 @@ function normalizeProposal(
         `Invalid patch proposal for thread ${threadId}: both oldText and newText are required.`,
       );
     }
+    if (raw.oldText.length === 0) {
+      throw new Error(
+        `Invalid patch proposal for thread ${threadId}: oldText must be non-empty. Use kind 'replace_chunk' to replace an empty chunk.`,
+      );
+    }
     if (raw.oldText === raw.newText) {
       throw new Error(
         `Invalid patch proposal for thread ${threadId}: oldText and newText must differ.`,
@@ -95,26 +100,32 @@ function normalizeProposal(
     };
   }
 
+  if (raw.mode === undefined && raw.before !== undefined && raw.after === undefined && raw.content !== undefined) {
+    throw new Error(
+      `Ambiguous replace_chunk proposal for thread ${threadId}: specify mode 'diff' with after, or mode 'new' with content.`,
+    );
+  }
+
   const isDiff =
     raw.mode === "diff" ||
     (raw.mode !== "new" && (raw.before !== undefined || raw.after !== undefined));
 
   if (isDiff) {
-    if (raw.before === undefined && raw.after === undefined) {
+    if (typeof raw.after !== "string") {
       throw new Error(
-        `Invalid replace_chunk diff proposal for thread ${threadId}: provide before and after.`,
+        `Invalid replace_chunk diff proposal for thread ${threadId}: after is required (before is optional; omit before to keep the current baseline).`,
       );
     }
     return {
       kind: "replace_chunk",
       mode: "diff",
-      before: raw.before ?? "",
-      after: raw.after ?? "",
+      ...(raw.before !== undefined ? { before: raw.before } : {}),
+      after: raw.after,
     };
   }
 
   const content = raw.content ?? raw.after;
-  if (content === undefined) {
+  if (typeof content !== "string") {
     throw new Error(
       `Invalid replace_chunk new proposal for thread ${threadId}: provide content.`,
     );
@@ -308,7 +319,7 @@ export default function (pi: ExtensionAPI) {
                 ),
                 before: Type.Optional(
                   Type.String({
-                    description: "Baseline text for kind: 'replace_chunk' with mode: 'diff'",
+                    description: "Optional baseline text for kind: 'replace_chunk' with mode: 'diff'; omit to keep the chunk's existing baseline",
                   }),
                 ),
                 after: Type.Optional(

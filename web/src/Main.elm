@@ -135,6 +135,7 @@ type SessionMsg
     | CancelRejectProposal
     | SubmitRejectProposal
     | SubmitRejectProposalAndSend
+    | DismissProposal String String
     | RequestProposalFix String String
     | TriggerAgentTurn
     | AgentTurnPosted (Result Http.Error ())
@@ -232,21 +233,25 @@ update msg model =
             else if Session.hasUnsavedDrafts session then
                 let
                     revealed =
-                        case session.interaction of
-                            Composing comp ->
-                                { session
-                                    | interaction = Composing { comp | draftGuardNotice = True }
-                                    , error = Just "Add or cancel your unsaved draft before finishing."
-                                }
+                        if Session.hasNonEmptyDraft session.interaction then
+                            case session.interaction of
+                                Composing comp ->
+                                    { session
+                                        | interaction = Composing { comp | draftGuardNotice = True }
+                                        , error = Just "Add or cancel your unsaved draft before finishing."
+                                    }
 
-                            RejectingProposal rej ->
-                                { session
-                                    | interaction = RejectingProposal { rej | draftGuardNotice = True }
-                                    , error = Just "Submit or cancel your rejection note before finishing."
-                                }
+                                RejectingProposal rej ->
+                                    { session
+                                        | interaction = RejectingProposal { rej | draftGuardNotice = True }
+                                        , error = Just "Submit or cancel your rejection note before finishing."
+                                    }
 
-                            _ ->
-                                { session | error = Just "Add or clear your unsaved reply draft before finishing." }
+                                _ ->
+                                    { session | error = Just "Add or clear your unsaved reply draft before finishing." }
+
+                        else
+                            { session | error = Just "Add or clear your unsaved reply draft before finishing." }
                 in
                 ( { model | phase = Ready NotClosing revealed }
                 , Cmd.none
@@ -461,50 +466,10 @@ updateSession msg session =
                 ( nextSession, Cmd.none )
 
         SubmitComposerAndSend ->
-            let
-                ( afterSubmit, didSubmit ) =
-                    Session.submitComposer session
-
-                nextBase =
-                    if didSubmit then
-                        clearStorageCorrupt afterSubmit
-
-                    else
-                        afterSubmit
-
-                ( finalSession, turnCmd ) =
-                    startAgentTurn nextBase
-            in
-            ( finalSession
-            , if didSubmit then
-                Cmd.batch [ persistSession nextBase, turnCmd ]
-
-              else
-                turnCmd
-            )
+            commitAndSend Session.submitComposer session
 
         SubmitReplyAndSend threadId ->
-            let
-                ( afterReply, didAdd ) =
-                    Session.addReply threadId session
-
-                nextBase =
-                    if didAdd then
-                        clearStorageCorrupt afterReply
-
-                    else
-                        afterReply
-
-                ( finalSession, turnCmd ) =
-                    startAgentTurn nextBase
-            in
-            ( finalSession
-            , if didAdd then
-                Cmd.batch [ persistSession nextBase, turnCmd ]
-
-              else
-                turnCmd
-            )
+            commitAndSend (Session.addReply threadId) session
 
         AcceptProposal threadId msgId ->
             case Session.acceptProposal threadId msgId session of
@@ -562,27 +527,22 @@ updateSession msg session =
                 ( nextSession, Cmd.none )
 
         SubmitRejectProposalAndSend ->
+            commitAndSend Session.submitRejectProposal session
+
+        DismissProposal threadId msgId ->
             let
-                ( afterReject, didSubmit ) =
-                    Session.submitRejectProposal session
-
-                nextBase =
-                    if didSubmit then
-                        clearStorageCorrupt afterReject
-
-                    else
-                        afterReject
-
-                ( finalSession, turnCmd ) =
-                    startAgentTurn nextBase
+                ( nextSession, didDismiss ) =
+                    Session.dismissProposal threadId msgId session
             in
-            ( finalSession
-            , if didSubmit then
-                Cmd.batch [ persistSession nextBase, turnCmd ]
+            if didDismiss then
+                let
+                    cleaned =
+                        clearStorageCorrupt nextSession
+                in
+                ( cleaned, persistSession cleaned )
 
-              else
-                turnCmd
-            )
+            else
+                ( nextSession, Cmd.none )
 
         RequestProposalFix threadId msgId ->
             let
@@ -801,6 +761,31 @@ postDiscard =
         }
 
 
+commitAndSend : (SessionModel -> ( SessionModel, Bool )) -> SessionModel -> ( SessionModel, Cmd Msg )
+commitAndSend commitFn session =
+    let
+        ( afterCommit, didCommit ) =
+            commitFn session
+
+        nextBase =
+            if didCommit then
+                clearStorageCorrupt afterCommit
+
+            else
+                afterCommit
+
+        ( finalSession, turnCmd ) =
+            startAgentTurn nextBase
+    in
+    ( finalSession
+    , if didCommit then
+        Cmd.batch [ persistSession nextBase, turnCmd ]
+
+      else
+        turnCmd
+    )
+
+
 httpErrorToString : Http.Error -> String
 httpErrorToString err =
     case err of
@@ -845,6 +830,7 @@ viewHandlers =
     , onSubmitRejectProposal = ForSession SubmitRejectProposal
     , onSubmitRejectProposalAndSend = ForSession SubmitRejectProposalAndSend
     , onCancelRejectProposal = ForSession CancelRejectProposal
+    , onDismissProposal = \tid mid -> ForSession (DismissProposal tid mid)
     , onRequestProposalFix = \tid mid -> ForSession (RequestProposalFix tid mid)
     , onToggleTheme = ToggleTheme
     , onDismissError = ForSession DismissError

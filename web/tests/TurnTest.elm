@@ -1,6 +1,9 @@
 module TurnTest exposing (suite)
 
+import Anchor exposing (Anchor(..), AnchorPosition(..))
+import Diff exposing (Side(..))
 import Expect
+import Proposal exposing (ProposalChange(..))
 import Session
 import Session.Composer as Composer
 import Session.Model as SessionModel
@@ -253,6 +256,99 @@ suite =
                     , \_ -> Expect.equal Nothing (Turn.prepareTurn s1)
                     , \_ -> Expect.equal 1 (SessionModel.countPendingMessages s2.threads)
                     , \_ -> Expect.equal (Just [ "th-1" ]) (Turn.prepareTurn s2 |> Maybe.map .threadIds)
+                    ]
+                    ()
+        , test "proactive agent threads seed at init without duplicating on reload" <|
+            \_ ->
+                let
+                    initPayload =
+                        { sessionId = "prf_seed"
+                        , title = "Seeded review"
+                        , chunks =
+                            [ { id = "c1"
+                              , title = "src/app.ts"
+                              , language = Just "typescript"
+                              , base = Just "const a = 1;\nconst b = 2;\n"
+                              , current = "const a = 1;\nconst b = 3;\n"
+                              }
+                            ]
+                        , agentStatus = AgentIdle
+                        , events =
+                            [ AgentThreadsEvent 1
+                                { threads =
+                                    [ { chunkId = "c1"
+                                      , body = "Consider making b configurable"
+                                      , lineRange = Just { side = NewSide, startLine = 2, endLine = 2 }
+                                      , proposal = Just (PatchChange { oldText = "const b = 3;", newText = "const b = 4;" })
+                                      }
+                                    , { chunkId = "c1"
+                                      , body = "Overall structure looks good"
+                                      , lineRange = Nothing
+                                      , proposal = Nothing
+                                      }
+                                    ]
+                                }
+                            ]
+                        }
+
+                    firstLoad =
+                        Session.fromInit initPayload Nothing
+
+                    reloaded =
+                        Session.fromInit initPayload (Just (Session.toPersisted firstLoad))
+                in
+                Expect.all
+                    [ \_ -> Expect.equal 2 (List.length firstLoad.threads)
+                    , \_ -> Expect.equal 1 firstLoad.lastAppliedSeq
+                    , \_ -> Expect.equal 3 firstLoad.nextThreadNum
+                    , \_ -> Expect.equal 0 (SessionModel.countPendingMessages firstLoad.threads)
+                    , \_ -> Expect.equal False (SessionModel.hasUserActivity firstLoad)
+                    , \_ -> Expect.equal 2 (List.length reloaded.threads)
+                    , \_ -> Expect.equal firstLoad.threads reloaded.threads
+                    ]
+                    ()
+        , test "proactive agent thread uncollapses chunk and supports user reply into Agent Turn" <|
+            \_ ->
+                let
+                    collapsed =
+                        Composer.toggleChunk "c1" sampleSession
+
+                    withAgentThread =
+                        Turn.applyEvents
+                            [ AgentThreadsEvent 1
+                                { threads =
+                                    [ { chunkId = "c1"
+                                      , body = "Watch out for line 2"
+                                      , lineRange = Just { side = NewSide, startLine = 2, endLine = 2 }
+                                      , proposal = Nothing
+                                      }
+                                    ]
+                                }
+                            ]
+                            collapsed
+
+                    withReply =
+                        withAgentThread
+                            |> Composer.updateReplyDraft "th-1" "Good catch, let's fix it"
+                            |> Composer.addReply "th-1"
+                in
+                Expect.all
+                    [ \_ -> Expect.equal True (Set.member "c1" collapsed.collapsedChunks)
+                    , \_ -> Expect.equal False (Set.member "c1" withAgentThread.collapsedChunks)
+                    , \_ -> Expect.equal False (SessionModel.hasUserActivity withAgentThread)
+                    , \_ -> Expect.equal Nothing (Turn.prepareTurn withAgentThread)
+                    , \_ -> Expect.equal True (SessionModel.hasUserActivity withReply)
+                    , \_ -> Expect.equal (Just [ "th-1" ]) (Turn.prepareTurn withReply |> Maybe.map .threadIds)
+                    , \_ ->
+                        Expect.equal
+                            (Just
+                                (LineAnchor
+                                    { origin = { side = NewSide, rev = 0, startLine = 2, endLine = 2, quotedLines = [ "const b = 3;" ] }
+                                    , position = Attached { side = NewSide, startLine = 2, endLine = 2 }
+                                    }
+                                )
+                            )
+                            (withAgentThread.threads |> List.head |> Maybe.map .anchor)
                     ]
                     ()
         ]

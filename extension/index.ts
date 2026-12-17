@@ -5,12 +5,78 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
+  type AnchorSide,
   type ChunkInput,
+  type NewThreadInput,
   openBrowser,
   ProofServer,
   type ProposalInput,
   type ThreadReply,
 } from "./server.ts";
+
+const ProposalSchema = Type.Object(
+  {
+    kind: Type.Union([Type.Literal("patch"), Type.Literal("replace_chunk")], {
+      description:
+        "Use 'patch' for a surgical oldText -> newText edit on the chunk's current text, or 'replace_chunk' to replace the whole chunk.",
+    }),
+    oldText: Type.Optional(
+      Type.String({
+        description: "Exact text from the chunk's current content to replace (required for kind: 'patch')",
+      }),
+    ),
+    newText: Type.Optional(
+      Type.String({
+        description: "Replacement text (required for kind: 'patch')",
+      }),
+    ),
+    mode: Type.Optional(
+      Type.Union([Type.Literal("diff"), Type.Literal("new")], {
+        description: "Chunk mode for kind: 'replace_chunk' ('diff' uses before/after, 'new' uses content)",
+      }),
+    ),
+    before: Type.Optional(
+      Type.String({
+        description: "Optional baseline text for kind: 'replace_chunk' with mode: 'diff'; omit to keep the chunk's existing baseline",
+      }),
+    ),
+    after: Type.Optional(
+      Type.String({
+        description: "Updated text for kind: 'replace_chunk' with mode: 'diff'",
+      }),
+    ),
+    content: Type.Optional(
+      Type.String({
+        description: "Full chunk text for kind: 'replace_chunk' with mode: 'new'",
+      }),
+    ),
+  },
+  { description: "Optional proposed code change the user can Accept or Reject inside this thread" },
+);
+
+const NewThreadSchema = Type.Object({
+  chunkId: Type.String({ description: "Chunk ID to attach the new thread to" }),
+  body: Type.String({ description: "Opening comment text (Markdown supported)" }),
+  startLine: Type.Optional(
+    Type.Integer({
+      minimum: 1,
+      description: "1-based start line within the chunk. Omit for a chunk-level thread.",
+    }),
+  ),
+  endLine: Type.Optional(
+    Type.Integer({
+      minimum: 1,
+      description: "Optional inclusive 1-based end line (defaults to startLine). Requires startLine.",
+    }),
+  ),
+  side: Type.Optional(
+    Type.Union([Type.Literal("new"), Type.Literal("old")], {
+      description:
+        "Line side for diff chunks: 'new' (default, lines in after/content) or 'old' (removed lines in before). Requires startLine.",
+    }),
+  ),
+  proposal: Type.Optional(ProposalSchema),
+});
 
 function resolveDistDir(): string {
   const here = dirname(fileURLToPath(import.meta.url));
@@ -65,6 +131,15 @@ function normalizeChunks(
   });
 }
 
+function countLines(raw: string): number {
+  const normalized = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  if (normalized.length === 0) {
+    return 0;
+  }
+  const trimmed = normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
+  return trimmed.split("\n").length;
+}
+
 function normalizeProposal(
   raw: {
     kind: "patch" | "replace_chunk";
@@ -75,22 +150,22 @@ function normalizeProposal(
     after?: string;
     content?: string;
   },
-  threadId: string,
+  contextLabel: string,
 ): ProposalInput {
   if (raw.kind === "patch") {
     if (typeof raw.oldText !== "string" || typeof raw.newText !== "string") {
       throw new Error(
-        `Invalid patch proposal for thread ${threadId}: both oldText and newText are required.`,
+        `Invalid patch proposal for ${contextLabel}: both oldText and newText are required.`,
       );
     }
     if (raw.oldText.length === 0) {
       throw new Error(
-        `Invalid patch proposal for thread ${threadId}: oldText must be non-empty. Use kind 'replace_chunk' to replace an empty chunk.`,
+        `Invalid patch proposal for ${contextLabel}: oldText must be non-empty. Use kind 'replace_chunk' to replace an empty chunk.`,
       );
     }
     if (raw.oldText === raw.newText) {
       throw new Error(
-        `Invalid patch proposal for thread ${threadId}: oldText and newText must differ.`,
+        `Invalid patch proposal for ${contextLabel}: oldText and newText must differ.`,
       );
     }
     return {
@@ -102,7 +177,7 @@ function normalizeProposal(
 
   if (raw.mode === undefined && raw.before !== undefined && raw.after === undefined && raw.content !== undefined) {
     throw new Error(
-      `Ambiguous replace_chunk proposal for thread ${threadId}: specify mode 'diff' with after, or mode 'new' with content.`,
+      `Ambiguous replace_chunk proposal for ${contextLabel}: specify mode 'diff' with after, or mode 'new' with content.`,
     );
   }
 
@@ -113,7 +188,7 @@ function normalizeProposal(
   if (isDiff) {
     if (typeof raw.after !== "string") {
       throw new Error(
-        `Invalid replace_chunk diff proposal for thread ${threadId}: after is required (before is optional; omit before to keep the current baseline).`,
+        `Invalid replace_chunk diff proposal for ${contextLabel}: after is required (before is optional; omit before to keep the current baseline).`,
       );
     }
     return {
@@ -127,7 +202,7 @@ function normalizeProposal(
   const content = raw.content ?? raw.after;
   if (typeof content !== "string") {
     throw new Error(
-      `Invalid replace_chunk new proposal for thread ${threadId}: provide content.`,
+      `Invalid replace_chunk new proposal for ${contextLabel}: provide content.`,
     );
   }
   return {
@@ -135,6 +210,98 @@ function normalizeProposal(
     mode: "new",
     content,
   };
+}
+
+function normalizeNewThreads(
+  rawComments: Array<{
+    chunkId: string;
+    body: string;
+    startLine?: number;
+    endLine?: number;
+    side?: AnchorSide;
+    proposal?: {
+      kind: "patch" | "replace_chunk";
+      oldText?: string;
+      newText?: string;
+      mode?: "diff" | "new";
+      before?: string;
+      after?: string;
+      content?: string;
+    };
+  }>,
+  chunks: ChunkInput[],
+  checkBounds: boolean,
+): NewThreadInput[] {
+  const chunkMap = new Map(chunks.map((chunk) => [chunk.id, chunk]));
+  const validChunkIds = chunks.map((chunk) => chunk.id).join(", ");
+
+  return rawComments.map((comment, index) => {
+    const label = `comment #${index + 1} (chunk '${comment.chunkId}')`;
+    const chunk = chunkMap.get(comment.chunkId);
+    if (!chunk) {
+      throw new Error(
+        `Invalid ${label}: unknown chunkId '${comment.chunkId}'. Valid chunk IDs: ${validChunkIds}.`,
+      );
+    }
+
+    const body = comment.body.trim();
+    if (body.length === 0) {
+      throw new Error(`Invalid ${label}: body must be non-empty.`);
+    }
+
+    const proposal = comment.proposal ? normalizeProposal(comment.proposal, label) : undefined;
+
+    if (comment.startLine === undefined) {
+      if (comment.endLine !== undefined || comment.side !== undefined) {
+        throw new Error(
+          `Invalid ${label}: endLine and side require startLine. Omit all three for a chunk-level thread.`,
+        );
+      }
+      return {
+        chunkId: chunk.id,
+        body,
+        ...(proposal ? { proposal } : {}),
+      };
+    }
+
+    if (!Number.isInteger(comment.startLine) || comment.startLine < 1) {
+      throw new Error(`Invalid ${label}: startLine must be an integer >= 1.`);
+    }
+
+    const endLine = comment.endLine ?? comment.startLine;
+    if (!Number.isInteger(endLine) || endLine < comment.startLine) {
+      throw new Error(`Invalid ${label}: endLine must be an integer >= startLine.`);
+    }
+
+    const side: AnchorSide = comment.side ?? "new";
+    if (side === "old" && chunk.mode !== "diff") {
+      throw new Error(`Invalid ${label}: side 'old' is only valid on diff chunks.`);
+    }
+
+    if (checkBounds) {
+      const targetText =
+        side === "old"
+          ? (chunk.before ?? "")
+          : chunk.mode === "diff"
+            ? (chunk.after ?? "")
+            : (chunk.content ?? "");
+      const maxLine = countLines(targetText);
+      if (endLine > maxLine) {
+        throw new Error(
+          `Invalid ${label}: line range ${comment.startLine}-${endLine} exceeds chunk ${side} line count (${maxLine}).`,
+        );
+      }
+    }
+
+    return {
+      chunkId: chunk.id,
+      body,
+      startLine: comment.startLine,
+      endLine,
+      side,
+      ...(proposal ? { proposal } : {}),
+    };
+  });
 }
 
 export default function (pi: ExtensionAPI) {
@@ -182,6 +349,12 @@ export default function (pi: ExtensionAPI) {
         }),
         { minItems: 1, description: "One or more chunks to display in the review" },
       ),
+      comments: Type.Optional(
+        Type.Array(NewThreadSchema, {
+          description:
+            "Optional initial comments to pre-seed as proactive threads on specific chunks or line ranges",
+        }),
+      ),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const distDir = resolveDistDir();
@@ -191,16 +364,22 @@ export default function (pi: ExtensionAPI) {
         );
       }
 
+      const title = params.title?.trim() || "Proof review";
+      const chunks = normalizeChunks(params.chunks);
+      const initialThreads =
+        params.comments && params.comments.length > 0
+          ? normalizeNewThreads(params.comments, chunks, true)
+          : undefined;
+
       await stopActiveServer();
 
       const sessionId = `prf_${randomBytes(6).toString("hex")}`;
-      const title = params.title?.trim() || "Proof review";
-      const chunks = normalizeChunks(params.chunks);
 
       const server = new ProofServer({
         sessionId,
         title,
         chunks,
+        initialThreads,
         distDir,
         onAgentTurn(turn) {
           pi.sendMessage(
@@ -265,17 +444,27 @@ export default function (pi: ExtensionAPI) {
       const chunkSummary = chunks
         .map((chunk) => `- ${chunk.id}: ${chunk.title} (${chunk.mode})`)
         .join("\n");
+      const seededNote =
+        initialThreads && initialThreads.length > 0
+          ? `\nSeeded ${initialThreads.length} initial comment thread(s).\n`
+          : "";
       return {
         content: [
           {
             type: "text",
             text:
               `Opened proof session ${sessionId} at ${url}\n\n` +
-              `Chunks:\n${chunkSummary}\n\n` +
-              `Wait for the user to leave comments in the browser and click Agent Turn. When they do, reply to their threads using proof_respond.`,
+              `Chunks:\n${chunkSummary}\n` +
+              seededNote +
+              `\nWait for the user to leave comments in the browser and click Agent Turn. When they do, reply to their threads using proof_respond, or start new proactive threads with proof_comment.`,
           },
         ],
-        details: { sessionId, url, chunkIds: chunks.map((chunk) => chunk.id) },
+        details: {
+          sessionId,
+          url,
+          chunkIds: chunks.map((chunk) => chunk.id),
+          seededCommentCount: initialThreads?.length ?? 0,
+        },
       };
     },
   });
@@ -295,47 +484,7 @@ export default function (pi: ExtensionAPI) {
         Type.Object({
           threadId: Type.String({ description: "Thread ID from the proof turn message" }),
           body: Type.String({ description: "Reply text to append to the thread" }),
-          proposal: Type.Optional(
-            Type.Object(
-              {
-                kind: Type.Union([Type.Literal("patch"), Type.Literal("replace_chunk")], {
-                  description:
-                    "Use 'patch' for a surgical oldText -> newText edit on the chunk's current text, or 'replace_chunk' to replace the whole chunk.",
-                }),
-                oldText: Type.Optional(
-                  Type.String({
-                    description: "Exact text from the chunk's current content to replace (required for kind: 'patch')",
-                  }),
-                ),
-                newText: Type.Optional(
-                  Type.String({
-                    description: "Replacement text (required for kind: 'patch')",
-                  }),
-                ),
-                mode: Type.Optional(
-                  Type.Union([Type.Literal("diff"), Type.Literal("new")], {
-                    description: "Chunk mode for kind: 'replace_chunk' ('diff' uses before/after, 'new' uses content)",
-                  }),
-                ),
-                before: Type.Optional(
-                  Type.String({
-                    description: "Optional baseline text for kind: 'replace_chunk' with mode: 'diff'; omit to keep the chunk's existing baseline",
-                  }),
-                ),
-                after: Type.Optional(
-                  Type.String({
-                    description: "Updated text for kind: 'replace_chunk' with mode: 'diff'",
-                  }),
-                ),
-                content: Type.Optional(
-                  Type.String({
-                    description: "Full chunk text for kind: 'replace_chunk' with mode: 'new'",
-                  }),
-                ),
-              },
-              { description: "Optional proposed code change the user can Accept or Reject inside this thread" },
-            ),
-          ),
+          proposal: Type.Optional(ProposalSchema),
         }),
         { minItems: 1, description: "Thread replies to send back to the browser" },
       ),
@@ -349,7 +498,7 @@ export default function (pi: ExtensionAPI) {
         threadId: reply.threadId,
         body: reply.body,
         ...(reply.proposal
-          ? { proposal: normalizeProposal(reply.proposal, reply.threadId) }
+          ? { proposal: normalizeProposal(reply.proposal, `thread ${reply.threadId}`) }
           : {}),
       }));
 
@@ -374,6 +523,47 @@ export default function (pi: ExtensionAPI) {
           seq,
           threadIds: params.responses.map((reply) => reply.threadId),
           unknownThreadIds,
+        },
+      };
+    },
+  });
+
+  pi.registerTool({
+    name: "proof_comment",
+    label: "Comment in Proof Review",
+    description:
+      "Proactively start one or more new comment threads on chunks or line ranges in the active proof browser review session.",
+    promptSnippet:
+      "Start new proactive comment threads on chunks or line ranges in the active proof browser review session.",
+    promptGuidelines: [
+      "Use proof_comment to proactively start a new comment thread on a chunk or line range in the active proof review session (optionally with an inline proposal).",
+      "Omit startLine/endLine/side for a chunk-level thread, or pass 1-based startLine (and optional endLine and side) to anchor to specific lines.",
+    ],
+    parameters: Type.Object({
+      comments: Type.Array(NewThreadSchema, {
+        minItems: 1,
+        description: "One or more new comment threads to start in the browser",
+      }),
+    }),
+    async execute(_toolCallId, params) {
+      if (!activeServer) {
+        throw new Error("No active proof review session.");
+      }
+
+      const threads = normalizeNewThreads(params.comments, activeServer.chunks, false);
+      const { seq } = activeServer.pushAgentThreads({ threads });
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Posted ${threads.length} new comment thread(s) to proof session ${activeServer.sessionId} (event #${seq}).`,
+          },
+        ],
+        details: {
+          sessionId: activeServer.sessionId,
+          seq,
+          chunkIds: threads.map((t) => t.chunkId),
         },
       };
     },

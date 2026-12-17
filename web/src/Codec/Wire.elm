@@ -8,6 +8,7 @@ module Codec.Wire exposing
 
 import Chunk exposing (Chunk, ChunkHighlights, SyntaxToken)
 import Dict
+import Diff exposing (Side(..))
 import Json.Decode as Decode exposing (Decoder)
 import Json.Encode as Encode
 import Proposal exposing (ProposalChange(..), ReplaceBaseline(..))
@@ -15,7 +16,10 @@ import Session.Model
     exposing
         ( AgentResponsePayload
         , AgentStatus(..)
+        , AgentThreadsPayload
         , InitPayload
+        , NewThreadAnchor
+        , NewThreadInput
         , SessionEvent(..)
         , StatusPayload
         , ThreadReply
@@ -165,8 +169,87 @@ sessionEventDecoder =
                             (Decode.field "seq" Decode.int)
                             (Decode.field "payload" agentResponsePayloadDecoder)
 
+                    "agent_threads" ->
+                        Decode.map2 AgentThreadsEvent
+                            (Decode.field "seq" Decode.int)
+                            (Decode.field "payload" agentThreadsPayloadDecoder)
+
                     other ->
                         Decode.fail ("Unknown event type: " ++ other)
+            )
+
+
+agentThreadsPayloadDecoder : Decoder AgentThreadsPayload
+agentThreadsPayloadDecoder =
+    Decode.map AgentThreadsPayload
+        (Decode.field "threads" (Decode.list newThreadInputDecoder))
+
+
+newThreadInputDecoder : Decoder NewThreadInput
+newThreadInputDecoder =
+    Decode.map4 NewThreadInput
+        (Decode.field "chunkId" Decode.string)
+        (Decode.field "body" Decode.string)
+        newThreadAnchorDecoder
+        (optionalField "proposal" wireProposalChangeDecoder)
+
+
+wireSideDecoder : Decoder Side
+wireSideDecoder =
+    Decode.string
+        |> Decode.andThen
+            (\s ->
+                case s of
+                    "old" ->
+                        Decode.succeed OldSide
+
+                    "new" ->
+                        Decode.succeed NewSide
+
+                    other ->
+                        Decode.fail ("Unknown anchor side: " ++ other)
+            )
+
+
+newThreadAnchorDecoder : Decoder (Maybe NewThreadAnchor)
+newThreadAnchorDecoder =
+    Decode.map3
+        (\maybeStart maybeEnd maybeSide -> ( maybeStart, maybeEnd, maybeSide ))
+        (optionalField "startLine" Decode.int)
+        (optionalField "endLine" Decode.int)
+        (optionalField "side" wireSideDecoder)
+        |> Decode.andThen
+            (\( maybeStart, maybeEnd, maybeSide ) ->
+                case maybeStart of
+                    Nothing ->
+                        if maybeEnd /= Nothing || maybeSide /= Nothing then
+                            Decode.fail "endLine and side require startLine"
+
+                        else
+                            Decode.succeed Nothing
+
+                    Just startLine ->
+                        let
+                            endLine =
+                                Maybe.withDefault startLine maybeEnd
+
+                            side =
+                                Maybe.withDefault NewSide maybeSide
+                        in
+                        if startLine < 1 then
+                            Decode.fail "startLine must be >= 1"
+
+                        else if endLine < startLine then
+                            Decode.fail "endLine must be >= startLine"
+
+                        else
+                            Decode.succeed
+                                (Just
+                                    { side = side
+                                    , startLine = startLine
+                                    , endLine = endLine
+                                    }
+                                )
             )
 
 

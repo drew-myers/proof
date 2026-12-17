@@ -8,10 +8,12 @@ module Anchor exposing
     , ensureValidRow
     , formatLabel
     , isEdited
+    , makeAgentAnchor
     , makeLineAnchor
     , reconcile
     )
 
+import Array
 import Char
 import Chunk exposing (Chunk, EditOrigin(..))
 import Dict exposing (Dict)
@@ -92,6 +94,67 @@ makeLineAnchor maybeChunk side a b =
                     }
                 , position = Attached { side = side, startLine = startLine, endLine = endLine }
                 }
+
+
+makeAgentAnchor : Chunk -> Maybe { side : Side, startLine : Int, endLine : Int } -> Anchor
+makeAgentAnchor chunk maybeRange =
+    case maybeRange of
+        Nothing ->
+            ChunkAnchor
+
+        Just range ->
+            let
+                lo =
+                    min range.startLine range.endLine
+
+                hi =
+                    max range.startLine range.endLine
+            in
+            if range.side == NewSide && chunk.rev /= chunk.agentSeen.rev then
+                let
+                    seenLines =
+                        Diff.splitLines chunk.agentSeen.current
+
+                    quoted =
+                        List.range lo hi
+                            |> List.filterMap (\n -> Array.get (n - 1) seenLines)
+
+                    initialAnchor =
+                        LineAnchor
+                            { origin =
+                                { side = NewSide
+                                , rev = chunk.agentSeen.rev
+                                , startLine = lo
+                                , endLine = hi
+                                , quotedLines = quoted
+                                }
+                            , position = Attached { side = NewSide, startLine = lo, endLine = hi }
+                            }
+
+                    lineMap =
+                        buildLineRemap (Diff.diffLines chunk.agentSeen.current chunk.current)
+                in
+                initialAnchor
+                    |> remapWithMap lineMap chunk.rev False
+                    |> ensureValidRow chunk
+
+            else
+                let
+                    rawAnchor =
+                        makeLineAnchor (Just chunk) range.side lo hi
+
+                    promoted =
+                        if range.side == OldSide then
+                            let
+                                ( removedOlds, contextOldToNew ) =
+                                    indexOldLines chunk.lines
+                            in
+                            promoteOldWithIndex removedOlds contextOldToNew chunk.rev rawAnchor
+
+                        else
+                            rawAnchor
+                in
+                ensureValidRow chunk promoted
 
 
 attachedEndRow : Anchor -> Maybe ( Side, Int )
@@ -216,20 +279,7 @@ buildReconcileContext oldChunk updatedChunk editOrigin =
                         ( Nothing, True )
 
         ( removedOlds, contextOldToNew ) =
-            List.foldl
-                (\line ( remAcc, ctxAcc ) ->
-                    case line of
-                        Removed oldN _ ->
-                            ( Set.insert oldN remAcc, ctxAcc )
-
-                        Context oldN newN _ ->
-                            ( remAcc, Dict.insert oldN newN ctxAcc )
-
-                        Added _ _ ->
-                            ( remAcc, ctxAcc )
-                )
-                ( Set.empty, Dict.empty )
-                updatedChunk.lines
+            indexOldLines updatedChunk.lines
     in
     { nextRev = updatedChunk.rev
     , origin = editOrigin
@@ -324,8 +374,31 @@ ensureValidRowWithKeys validRows currentRev anchor =
             ChunkAnchor
 
 
+indexOldLines : List DiffLine -> ( Set Int, Dict Int Int )
+indexOldLines lines =
+    List.foldl
+        (\line ( remAcc, ctxAcc ) ->
+            case line of
+                Removed oldN _ ->
+                    ( Set.insert oldN remAcc, ctxAcc )
+
+                Context oldN newN _ ->
+                    ( remAcc, Dict.insert oldN newN ctxAcc )
+
+                Added _ _ ->
+                    ( remAcc, ctxAcc )
+        )
+        ( Set.empty, Dict.empty )
+        lines
+
+
 promoteRestoredOld : ReconcileContext -> Anchor -> Anchor
 promoteRestoredOld ctx anchor =
+    promoteOldWithIndex ctx.removedOlds ctx.contextOldToNew ctx.nextRev anchor
+
+
+promoteOldWithIndex : Set Int -> Dict Int Int -> Int -> Anchor -> Anchor
+promoteOldWithIndex removedOlds contextOldToNew nextRev anchor =
     case anchor of
         LineAnchor info ->
             case info.position of
@@ -333,14 +406,14 @@ promoteRestoredOld ctx anchor =
                     if pos.side /= OldSide then
                         anchor
 
-                    else if Set.member pos.endLine ctx.removedOlds then
+                    else if Set.member pos.endLine removedOlds then
                         anchor
 
                     else
                         let
                             promotedNewNums =
                                 List.range pos.startLine pos.endLine
-                                    |> List.filterMap (\oldN -> Dict.get oldN ctx.contextOldToNew)
+                                    |> List.filterMap (\oldN -> Dict.get oldN contextOldToNew)
                         in
                         case ( List.minimum promotedNewNums, List.maximum promotedNewNums ) of
                             ( Just newStart, Just newEnd ) ->
@@ -350,7 +423,7 @@ promoteRestoredOld ctx anchor =
                                     }
 
                             _ ->
-                                detach ctx.nextRev anchor
+                                detach nextRev anchor
 
                 Detached _ ->
                     anchor

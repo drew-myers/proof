@@ -26,6 +26,7 @@ import Session.Model
         , countPendingMessages
         , hasEditedChunks
         , hasUnsavedDrafts
+        , hasUserActivity
         , isEditingChunk
         )
 import Session.Proposals as Proposals
@@ -82,10 +83,16 @@ type CloseFlow
     | SubmittingDiscard
 
 
+type alias ReadyState =
+    { closeFlow : CloseFlow
+    , idlePollInFlight : Bool
+    }
+
+
 type Phase
     = Loading { saved : Maybe PersistedState, storageCorrupt : Bool }
     | LoadFailed String
-    | Ready CloseFlow SessionModel
+    | Ready ReadyState SessionModel
     | Finished { title : String, discarded : Bool }
 
 
@@ -147,6 +154,8 @@ type Msg
     | CancelDiscard
     | ConfirmDiscard
     | DiscardPosted (Result Http.Error ())
+    | IdlePollTick Time.Posix
+    | IdleStatusPolled (Result Http.Error StatusPayload)
     | ForSession SessionMsg
     | NoOp
 
@@ -196,7 +205,7 @@ update msg model =
                     else
                         persistSession session
             in
-            ( { model | phase = Ready NotClosing session }
+            ( { model | phase = Ready { closeFlow = NotClosing, idlePollInFlight = False } session }
             , Cmd.batch
                 [ persistCmd
                 , requestHighlights (WireCodec.encodeHighlightJobs session.chunks)
@@ -208,22 +217,22 @@ update msg model =
             , Cmd.none
             )
 
-        ( HighlightsReceived rawValue, Ready closeFlow session ) ->
+        ( HighlightsReceived rawValue, Ready ready session ) ->
             case WireCodec.decodeHighlights rawValue of
                 Ok results ->
-                    ( { model | phase = Ready closeFlow (Session.applyHighlights results session) }
+                    ( { model | phase = Ready ready (Session.applyHighlights results session) }
                     , Cmd.none
                     )
 
                 Err _ ->
                     ( model, Cmd.none )
 
-        ( ClickFinish, Ready closeFlow session ) ->
-            if session.turnState /= Idle || isSubmittingClose closeFlow then
+        ( ClickFinish, Ready ready session ) ->
+            if session.turnState /= Idle || isSubmittingClose ready.closeFlow then
                 ( model, Cmd.none )
 
             else if isEditingChunk session.interaction || hasUnsavedDrafts session then
-                ( { model | phase = Ready NotClosing (Composer.revealActiveDraftGuard session) }
+                ( { model | phase = Ready { ready | closeFlow = NotClosing } (Composer.revealActiveDraftGuard session) }
                 , Cmd.none
                 )
 
@@ -232,7 +241,7 @@ update msg model =
                     finishPrompt =
                         Prompt.formatFinishPrompt session
                 in
-                ( { model | phase = Ready SubmittingFinish { session | error = Nothing } }
+                ( { model | phase = Ready { ready | closeFlow = SubmittingFinish } { session | error = Nothing } }
                 , postFinish finishPrompt
                 )
 
@@ -241,32 +250,39 @@ update msg model =
             , clearState session.sessionId
             )
 
-        ( FinishPosted (Err err), Ready _ session ) ->
-            ( { model | phase = Ready NotClosing { session | error = Just ("Failed to finalize review: " ++ httpErrorToString err) } }
+        ( FinishPosted (Err err), Ready ready session ) ->
+            ( { model | phase = Ready { ready | closeFlow = NotClosing } { session | error = Just ("Failed to finalize review: " ++ httpErrorToString err) } }
             , Cmd.none
             )
 
-        ( ClickDiscard, Ready closeFlow session ) ->
-            if session.turnState /= Idle || isSubmittingClose closeFlow then
+        ( ClickDiscard, Ready ready session ) ->
+            if session.turnState /= Idle || isSubmittingClose ready.closeFlow then
                 ( model, Cmd.none )
 
-            else if List.isEmpty session.threads && not (hasUnsavedDrafts session) && not (hasEditedChunks session) && not (isEditingChunk session.interaction) then
-                ( { model | phase = Ready SubmittingDiscard { session | error = Nothing } }
+            else if not (hasUserActivity session) && not (hasUnsavedDrafts session) && not (hasEditedChunks session) && not (isEditingChunk session.interaction) then
+                ( { model | phase = Ready { ready | closeFlow = SubmittingDiscard } { session | error = Nothing } }
                 , postDiscard
                 )
 
             else
-                ( { model | phase = Ready ConfirmingDiscard session }, Cmd.none )
+                ( { model | phase = Ready { ready | closeFlow = ConfirmingDiscard } session }, Cmd.none )
 
-        ( CancelDiscard, Ready ConfirmingDiscard session ) ->
-            ( { model | phase = Ready NotClosing session }, Cmd.none )
-
-        ( ConfirmDiscard, Ready ConfirmingDiscard session ) ->
-            if session.turnState /= Idle then
-                ( { model | phase = Ready NotClosing session }, Cmd.none )
+        ( CancelDiscard, Ready ready session ) ->
+            if ready.closeFlow == ConfirmingDiscard then
+                ( { model | phase = Ready { ready | closeFlow = NotClosing } session }, Cmd.none )
 
             else
-                ( { model | phase = Ready SubmittingDiscard { session | error = Nothing } }
+                ( model, Cmd.none )
+
+        ( ConfirmDiscard, Ready ready session ) ->
+            if ready.closeFlow /= ConfirmingDiscard then
+                ( model, Cmd.none )
+
+            else if session.turnState /= Idle then
+                ( { model | phase = Ready { ready | closeFlow = NotClosing } session }, Cmd.none )
+
+            else
+                ( { model | phase = Ready { ready | closeFlow = SubmittingDiscard } { session | error = Nothing } }
                 , postDiscard
                 )
 
@@ -275,13 +291,55 @@ update msg model =
             , clearState session.sessionId
             )
 
-        ( DiscardPosted (Err err), Ready _ session ) ->
-            ( { model | phase = Ready NotClosing { session | error = Just ("Failed to discard session: " ++ httpErrorToString err) } }
+        ( DiscardPosted (Err err), Ready ready session ) ->
+            ( { model | phase = Ready { ready | closeFlow = NotClosing } { session | error = Just ("Failed to discard session: " ++ httpErrorToString err) } }
             , Cmd.none
             )
 
-        ( ForSession sessionMsg, Ready closeFlow session ) ->
-            if isSubmittingClose closeFlow then
+        ( IdlePollTick _, Ready ready session ) ->
+            if session.turnState == Idle && not (isSubmittingClose ready.closeFlow) && not ready.idlePollInFlight then
+                ( { model | phase = Ready { ready | idlePollInFlight = True } session }
+                , fetchIdleStatus session.lastAppliedSeq
+                )
+
+            else
+                ( model, Cmd.none )
+
+        ( IdleStatusPolled result, Ready ready session ) ->
+            let
+                nextReady =
+                    { ready | idlePollInFlight = False }
+            in
+            case result of
+                Ok payload ->
+                    if session.turnState == Idle && not (isSubmittingClose ready.closeFlow) then
+                        let
+                            nextSession =
+                                Turn.applyEvents payload.events session
+
+                            persistCmd =
+                                if Session.toPersisted nextSession /= Session.toPersisted session then
+                                    persistSession nextSession
+
+                                else
+                                    Cmd.none
+                        in
+                        ( { model | phase = Ready nextReady nextSession }
+                        , persistCmd
+                        )
+
+                    else
+                        ( { model | phase = Ready nextReady session }
+                        , Cmd.none
+                        )
+
+                Err _ ->
+                    ( { model | phase = Ready nextReady session }
+                    , Cmd.none
+                    )
+
+        ( ForSession sessionMsg, Ready ready session ) ->
+            if isSubmittingClose ready.closeFlow then
                 ( model, Cmd.none )
 
             else
@@ -301,9 +359,9 @@ update msg model =
                             NotClosing
 
                         else
-                            closeFlow
+                            ready.closeFlow
                 in
-                ( { model | phase = Ready nextCloseFlow nextSession }
+                ( { model | phase = Ready { ready | closeFlow = nextCloseFlow } nextSession }
                 , Cmd.batch [ persistCmd, effectCmd ]
                 )
 
@@ -562,14 +620,21 @@ subscriptions model =
             systemThemeChanged SystemThemeChanged
     in
     case model.phase of
-        Ready closeFlow session ->
+        Ready ready session ->
             let
                 pollSub =
                     case session.turnState of
                         Polling _ ->
                             Time.every 600 (ForSession << PollTick)
 
-                        _ ->
+                        Idle ->
+                            if isSubmittingClose ready.closeFlow || ready.idlePollInFlight then
+                                Sub.none
+
+                            else
+                                Time.every 2500 IdlePollTick
+
+                        Sending _ ->
                             Sub.none
 
                 dragSub =
@@ -581,7 +646,7 @@ subscriptions model =
                             Sub.none
 
                 shortcutSub =
-                    if isSubmittingClose closeFlow || session.turnState /= Idle || isEditingChunk session.interaction then
+                    if isSubmittingClose ready.closeFlow || session.turnState /= Idle || isEditingChunk session.interaction then
                         Sub.none
 
                     else
@@ -641,6 +706,14 @@ fetchStatus turnId afterSeq =
     Http.get
         { url = "/api/status?after=" ++ String.fromInt afterSeq
         , expect = Http.expectJson (ForSession << StatusPolled turnId) WireCodec.statusPayloadDecoder
+        }
+
+
+fetchIdleStatus : Int -> Cmd Msg
+fetchIdleStatus afterSeq =
+    Http.get
+        { url = "/api/status?after=" ++ String.fromInt afterSeq
+        , expect = Http.expectJson IdleStatusPolled WireCodec.statusPayloadDecoder
         }
 
 
@@ -709,7 +782,7 @@ view model =
             , body = [ View.viewColophon info ]
             }
 
-        Ready closeFlow session ->
+        Ready ready session ->
             let
                 isDragging =
                     case session.interaction of
@@ -728,10 +801,10 @@ view model =
                         , pendingCount = countPendingMessages session.threads
                         , turnBusy = session.turnState /= Idle
                         , isEditing = isEditingChunk session.interaction
-                        , isClosing = isSubmittingClose closeFlow
-                        , confirmingDiscard = closeFlow == ConfirmingDiscard
-                        , submittingFinish = closeFlow == SubmittingFinish
-                        , submittingDiscard = closeFlow == SubmittingDiscard
+                        , isClosing = isSubmittingClose ready.closeFlow
+                        , confirmingDiscard = ready.closeFlow == ConfirmingDiscard
+                        , submittingFinish = ready.closeFlow == SubmittingFinish
+                        , submittingDiscard = ready.closeFlow == SubmittingDiscard
                         , onToggleTheme = ToggleTheme
                         , onClickDiscard = ClickDiscard
                         , onCancelDiscard = CancelDiscard

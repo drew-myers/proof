@@ -2,9 +2,12 @@ module Session.Model exposing
     ( ActiveComposer
     , AgentResponsePayload
     , AgentStatus(..)
+    , AgentThreadsPayload
     , InitPayload
     , Interaction(..)
     , Message(..)
+    , NewThreadAnchor
+    , NewThreadInput
     , PersistedChunk
     , PersistedState
     , PreparedTurn
@@ -24,6 +27,7 @@ module Session.Model exposing
     , hasNonEmptyDraft
     , hasUnsavedDrafts
     , hasUnsentUserMessage
+    , hasUserActivity
     , isEditingChunk
     , isUnsentUserMessage
     , messageId
@@ -33,7 +37,7 @@ import Anchor exposing (Anchor(..))
 import Chunk exposing (AgentSnapshot, Chunk, ChunkEdit, ChunkHighlights)
 import Dict exposing (Dict)
 import Diff exposing (Side)
-import Proposal exposing (Proposal, ProposalChange)
+import Proposal exposing (Proposal, ProposalChange, ProposalDecision(..))
 import Set exposing (Set)
 
 
@@ -138,8 +142,29 @@ type alias AgentResponsePayload =
     }
 
 
+type alias NewThreadAnchor =
+    { side : Side
+    , startLine : Int
+    , endLine : Int
+    }
+
+
+type alias NewThreadInput =
+    { chunkId : String
+    , body : String
+    , lineRange : Maybe NewThreadAnchor
+    , proposal : Maybe ProposalChange
+    }
+
+
+type alias AgentThreadsPayload =
+    { threads : List NewThreadInput
+    }
+
+
 type SessionEvent
     = AgentResponseEvent Int AgentResponsePayload
+    | AgentThreadsEvent Int AgentThreadsPayload
 
 
 type alias InitPayload =
@@ -207,6 +232,30 @@ emptyPersistedState =
 hasEditedChunks : SessionModel -> Bool
 hasEditedChunks session =
     List.any (\c -> c.rev > 0) session.chunks
+
+
+hasUserActivity : SessionModel -> Bool
+hasUserActivity session =
+    List.any
+        (\thread ->
+            thread.resolved
+                || List.any
+                    (\msg ->
+                        case msg of
+                            UserMessage _ ->
+                                True
+
+                            AgentMessage rec ->
+                                case rec.proposal of
+                                    Just prop ->
+                                        prop.decision /= ProposalPending
+
+                                    Nothing ->
+                                        False
+                    )
+                    thread.messages
+        )
+        session.threads
 
 
 messageId : Message -> String

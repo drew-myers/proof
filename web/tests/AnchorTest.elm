@@ -183,4 +183,84 @@ suite =
                         }
                     )
                     (Anchor.ensureValidRow chunk bogus)
+        , test "makeAgentAnchor handles chunk, line range, OldSide context promotion, and out-of-bounds" <|
+            \_ ->
+                let
+                    chunk =
+                        makeChunk
+                            (Just "const a = 1;\nconst b = 2;\nconst c = 3;\n")
+                            "const a = 1;\nconst b = 9;\nconst c = 3;\n"
+                            0
+                in
+                Expect.all
+                    [ \_ -> Expect.equal ChunkAnchor (Anchor.makeAgentAnchor chunk Nothing)
+                    , \_ ->
+                        Expect.equal
+                            (LineAnchor
+                                { origin = { side = NewSide, rev = 0, startLine = 2, endLine = 2, quotedLines = [ "const b = 9;" ] }
+                                , position = Attached { side = NewSide, startLine = 2, endLine = 2 }
+                                }
+                            )
+                            (Anchor.makeAgentAnchor chunk (Just { side = NewSide, startLine = 2, endLine = 2 }))
+                    , \_ ->
+                        Expect.equal
+                            (LineAnchor
+                                { origin = { side = OldSide, rev = 0, startLine = 2, endLine = 2, quotedLines = [ "const b = 2;" ] }
+                                , position = Attached { side = OldSide, startLine = 2, endLine = 2 }
+                                }
+                            )
+                            (Anchor.makeAgentAnchor chunk (Just { side = OldSide, startLine = 2, endLine = 2 }))
+                    , \_ ->
+                        -- OldSide pointing at an unchanged context line promotes cleanly to NewSide
+                        Expect.equal
+                            (LineAnchor
+                                { origin = { side = OldSide, rev = 0, startLine = 1, endLine = 1, quotedLines = [ "const a = 1;" ] }
+                                , position = Attached { side = NewSide, startLine = 1, endLine = 1 }
+                                }
+                            )
+                            (Anchor.makeAgentAnchor chunk (Just { side = OldSide, startLine = 1, endLine = 1 }))
+                    , \_ ->
+                        Expect.equal
+                            (LineAnchor
+                                { origin = { side = NewSide, rev = 0, startLine = 99, endLine = 99, quotedLines = [] }
+                                , position = Detached { atRev = 0 }
+                                }
+                            )
+                            (Anchor.makeAgentAnchor chunk (Just { side = NewSide, startLine = 99, endLine = 99 }))
+                    ]
+                    ()
+        , test "makeAgentAnchor remaps NewSide lines when chunk was edited since agentSeen" <|
+            \_ ->
+                let
+                    baseChunk =
+                        makeChunk Nothing "alpha\nbeta\ngamma\n" 0
+
+                    editedChunk =
+                        { baseChunk
+                            | rev = 1
+                            , current = "header 1\nheader 2\nalpha\nbeta\nreplaced\n"
+                            , lines = Chunk.chunkLines Nothing "header 1\nheader 2\nalpha\nbeta\nreplaced\n"
+                        }
+                in
+                Expect.all
+                    [ \_ ->
+                        -- Line 2 ("beta") shifted down by 2 lines after the user edited in Helix
+                        Expect.equal
+                            (LineAnchor
+                                { origin = { side = NewSide, rev = 0, startLine = 2, endLine = 2, quotedLines = [ "beta" ] }
+                                , position = Attached { side = NewSide, startLine = 4, endLine = 4 }
+                                }
+                            )
+                            (Anchor.makeAgentAnchor editedChunk (Just { side = NewSide, startLine = 2, endLine = 2 }))
+                    , \_ ->
+                        -- Line 3 ("gamma") was overwritten -> detaches with original quote from agentSeen
+                        Expect.equal
+                            (LineAnchor
+                                { origin = { side = NewSide, rev = 0, startLine = 3, endLine = 3, quotedLines = [ "gamma" ] }
+                                , position = Detached { atRev = 1 }
+                                }
+                            )
+                            (Anchor.makeAgentAnchor editedChunk (Just { side = NewSide, startLine = 3, endLine = 3 }))
+                    ]
+                    ()
         ]

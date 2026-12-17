@@ -9,6 +9,7 @@ module Session.Turn exposing
     , reconcileUnansweredOnIdle
     )
 
+import Anchor
 import Dict
 import Proposal exposing (ProposalDecision(..))
 import Session.Model
@@ -291,6 +292,9 @@ applyEvents events session =
                 AgentResponseEvent seq _ ->
                     seq
 
+                AgentThreadsEvent seq _ ->
+                    seq
+
         freshEvents =
             events
                 |> List.filter (\ev -> eventSeq ev > session.lastAppliedSeq)
@@ -378,6 +382,76 @@ applyEvents events session =
                         , nextMsgNum = applied.nextMsgNum
                         , collapsedThreads = Set.diff acc.collapsedThreads applied.matchedIds
                         , turnState = nextTurnState
+                        , lastAppliedSeq = max acc.lastAppliedSeq seq
+                    }
+
+                AgentThreadsEvent seq payload ->
+                    let
+                        chunkMap =
+                            acc.chunks
+                                |> List.map (\c -> ( c.id, c ))
+                                |> Dict.fromList
+
+                        applied =
+                            List.foldl
+                                (\item foldAcc ->
+                                    case Dict.get item.chunkId chunkMap of
+                                        Just chunk ->
+                                            let
+                                                threadId =
+                                                    "th-" ++ String.fromInt foldAcc.nextThreadNum
+
+                                                msgId =
+                                                    "msg-" ++ String.fromInt foldAcc.nextMsgNum
+
+                                                anchor =
+                                                    Anchor.makeAgentAnchor chunk item.lineRange
+
+                                                maybeProposal =
+                                                    Maybe.map
+                                                        (\change ->
+                                                            { change = Proposal.normalizeChange change
+                                                            , targetRev = chunk.agentSeen.rev
+                                                            , decision = ProposalPending
+                                                            }
+                                                        )
+                                                        item.proposal
+
+                                                newThread =
+                                                    { id = threadId
+                                                    , chunkId = item.chunkId
+                                                    , anchor = anchor
+                                                    , resolved = False
+                                                    , messages =
+                                                        [ AgentMessage
+                                                            { id = msgId
+                                                            , body = item.body
+                                                            , proposal = maybeProposal
+                                                            }
+                                                        ]
+                                                    }
+                                            in
+                                            { threads = foldAcc.threads ++ [ newThread ]
+                                            , nextThreadNum = foldAcc.nextThreadNum + 1
+                                            , nextMsgNum = foldAcc.nextMsgNum + 1
+                                            , touchedChunks = Set.insert item.chunkId foldAcc.touchedChunks
+                                            }
+
+                                        Nothing ->
+                                            foldAcc
+                                )
+                                { threads = acc.threads
+                                , nextThreadNum = acc.nextThreadNum
+                                , nextMsgNum = acc.nextMsgNum
+                                , touchedChunks = Set.empty
+                                }
+                                payload.threads
+                    in
+                    { acc
+                        | threads = applied.threads
+                        , nextThreadNum = applied.nextThreadNum
+                        , nextMsgNum = applied.nextMsgNum
+                        , collapsedChunks = Set.diff acc.collapsedChunks applied.touchedChunks
                         , lastAppliedSeq = max acc.lastAppliedSeq seq
                     }
     in

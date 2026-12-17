@@ -171,6 +171,7 @@ formatTurnPrompt session prepared =
                 ++ session.sessionId
                 ++ ").\n"
                 ++ "Reply to every pending thread below by calling `proof_respond` with matching `threadId` values.\n"
+                ++ "To start a new proactive thread on a chunk or line range, call `proof_comment`.\n"
                 ++ "To propose a code edit the user can accept inline, attach a `proposal` (`kind: \"patch\"` with exact `oldText`/`newText` from the current chunk content, or `kind: \"replace_chunk\"` to replace the entire chunk).\n"
     in
     headerText

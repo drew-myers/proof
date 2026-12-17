@@ -43,11 +43,32 @@ export interface AgentResponsePayload {
   responses: ThreadReply[];
 }
 
-export interface SessionEvent {
-  seq: number;
-  type: "agent_response";
-  payload: AgentResponsePayload;
+export type AnchorSide = "new" | "old";
+
+export interface NewThreadInput {
+  chunkId: string;
+  body: string;
+  startLine?: number;
+  endLine?: number;
+  side?: AnchorSide;
+  proposal?: ProposalInput;
 }
+
+export interface AgentThreadsPayload {
+  threads: NewThreadInput[];
+}
+
+export type SessionEvent =
+  | {
+      seq: number;
+      type: "agent_response";
+      payload: AgentResponsePayload;
+    }
+  | {
+      seq: number;
+      type: "agent_threads";
+      payload: AgentThreadsPayload;
+    };
 
 export interface AgentTurnRequest {
   prompt: string;
@@ -58,6 +79,7 @@ export interface ProofServerOptions {
   sessionId: string;
   title: string;
   chunks: ChunkInput[];
+  initialThreads?: NewThreadInput[];
   distDir: string;
   onAgentTurn: (turn: AgentTurnRequest) => void;
   onFinish: (prompt: string) => void;
@@ -114,6 +136,9 @@ export class ProofServer {
     this.server = createServer((req, res) => {
       void this.handleRequest(req, res);
     });
+    if (options.initialThreads && options.initialThreads.length > 0) {
+      this.pushAgentThreads({ threads: options.initialThreads });
+    }
   }
 
   get url(): string {
@@ -161,6 +186,16 @@ export class ProofServer {
       payload,
     });
     return { seq, unknownThreadIds };
+  }
+
+  pushAgentThreads(payload: AgentThreadsPayload): { seq: number } {
+    const seq = this.nextSeq++;
+    this.events.push({
+      seq,
+      type: "agent_threads",
+      payload,
+    });
+    return { seq };
   }
 
   async close(): Promise<void> {

@@ -14,6 +14,7 @@ import { dockerFile } from "@codemirror/legacy-modes/mode/dockerfile";
 import { elm } from "@codemirror/legacy-modes/mode/elm";
 import { haskell } from "@codemirror/legacy-modes/mode/haskell";
 import { lua } from "@codemirror/legacy-modes/mode/lua";
+import { oCaml } from "@codemirror/legacy-modes/mode/mllike";
 import { ruby } from "@codemirror/legacy-modes/mode/ruby";
 import { shell } from "@codemirror/legacy-modes/mode/shell";
 import { swift } from "@codemirror/legacy-modes/mode/swift";
@@ -108,6 +109,10 @@ export function resolveEditorLanguage(
     case "hs":
     case "haskell":
       return [StreamLanguage.define(haskell)];
+    case "ml":
+    case "mli":
+    case "ocaml":
+      return [StreamLanguage.define(oCaml)];
     case "lua":
       return [StreamLanguage.define(lua)];
     case "swift":

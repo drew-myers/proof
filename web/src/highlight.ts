@@ -21,6 +21,7 @@ import lua from "highlight.js/lib/languages/lua";
 import makefile from "highlight.js/lib/languages/makefile";
 import markdown from "highlight.js/lib/languages/markdown";
 import nix from "highlight.js/lib/languages/nix";
+import ocaml from "highlight.js/lib/languages/ocaml";
 import python from "highlight.js/lib/languages/python";
 import ruby from "highlight.js/lib/languages/ruby";
 import rust from "highlight.js/lib/languages/rust";
@@ -54,6 +55,7 @@ hljs.registerLanguage("lua", lua);
 hljs.registerLanguage("makefile", makefile);
 hljs.registerLanguage("markdown", markdown);
 hljs.registerLanguage("nix", nix);
+hljs.registerLanguage("ocaml", ocaml);
 hljs.registerLanguage("python", python);
 hljs.registerLanguage("ruby", ruby);
 hljs.registerLanguage("rust", rust);
@@ -115,6 +117,8 @@ const EXTENSION_MAP: Record<string, string> = {
   ex: "elixir",
   exs: "elixir",
   hs: "haskell",
+  ml: "ocaml",
+  mli: "ocaml",
   clj: "clojure",
   cljs: "clojure",
   cljc: "clojure",
@@ -147,6 +151,8 @@ const ALIAS_MAP: Record<string, string> = {
   rb: "ruby",
   kt: "kotlin",
   hs: "haskell",
+  ml: "ocaml",
+  mli: "ocaml",
   ex: "elixir",
   clj: "clojure",
   rkt: "lisp",

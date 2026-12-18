@@ -17,6 +17,7 @@ interface ElmPorts {
   setTheme: { subscribe(cb: (theme: string) => void): void };
   systemThemeChanged: { send(isDark: boolean): void };
   loadHelixEditor: { subscribe(cb: () => void): void };
+  agentTurnShortcut: { send(payload: null): void };
 }
 
 declare global {
@@ -137,4 +138,19 @@ app.ports.requestHighlights.subscribe((jobs) => {
     };
   });
   app.ports.highlightsReady.send(results);
+});
+
+document.addEventListener("keydown", (ev) => {
+  if (ev.defaultPrevented || ev.repeat || ev.isComposing) {
+    return;
+  }
+  if (ev.key !== "Enter" || !ev.shiftKey || !(ev.metaKey || ev.ctrlKey)) {
+    return;
+  }
+  if (ev.target instanceof Element && ev.target.closest("helix-editor")) {
+    return;
+  }
+  // Prevent Enter from activating whichever button currently holds focus (such as Reopen).
+  ev.preventDefault();
+  app.ports.agentTurnShortcut.send(null);
 });

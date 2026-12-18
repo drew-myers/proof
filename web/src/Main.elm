@@ -72,6 +72,9 @@ port loadHelixEditor : () -> Cmd msg
 port systemThemeChanged : (Bool -> msg) -> Sub msg
 
 
+port agentTurnShortcut : (() -> msg) -> Sub msg
+
+
 
 -- MODEL
 
@@ -650,23 +653,7 @@ subscriptions model =
                         Sub.none
 
                     else
-                        Browser.Events.onKeyDown
-                            (Decode.map6
-                                (\key meta ctrl shift repeat composing ->
-                                    if not repeat && not composing && key == "Enter" && shift && (meta || ctrl) then
-                                        Decode.succeed (ForSession TriggerAgentTurn)
-
-                                    else
-                                        Decode.fail "not shortcut"
-                                )
-                                (Decode.field "key" Decode.string)
-                                (Decode.field "metaKey" Decode.bool)
-                                (Decode.field "ctrlKey" Decode.bool)
-                                (Decode.field "shiftKey" Decode.bool)
-                                (Decode.field "repeat" Decode.bool)
-                                (Decode.maybe (Decode.field "isComposing" Decode.bool) |> Decode.map (Maybe.withDefault False))
-                                |> Decode.andThen identity
-                            )
+                        agentTurnShortcut (\() -> ForSession TriggerAgentTurn)
             in
             Sub.batch [ themeSub, pollSub, dragSub, shortcutSub, highlightsReady HighlightsReceived ]
 

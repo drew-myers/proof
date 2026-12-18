@@ -324,6 +324,7 @@ export default function (pi: ExtensionAPI) {
     promptSnippet:
       "Open an interactive browser review session with diff or net-new code chunks for inline commenting.",
     promptGuidelines: [
+      "Proof is an isolated browser scratchpad for discussing and iterating on code or diff chunks before touching files on disk. Do not edit, write, or reconcile workspace files while a proof session is active — propose changes inline inside proof instead, and wait until the session finishes (proof-finish) before applying anything to existing files.",
       "Use proof_open when the user wants to review, comment on, or iterate on specific code or diff chunks in the browser.",
       "After calling proof_open, briefly tell the user the review is open and wait for them to click Agent Turn.",
     ],
@@ -456,7 +457,7 @@ export default function (pi: ExtensionAPI) {
               `Opened proof session ${sessionId} at ${url}\n\n` +
               `Chunks:\n${chunkSummary}\n` +
               seededNote +
-              `\nWait for the user to leave comments in the browser and click Agent Turn. When they do, reply to their threads using proof_respond, or start new proactive threads with proof_comment.`,
+              `\nWait for the user to leave comments in the browser and click Agent Turn. Keep all iteration inside this proof scratchpad (via proof_respond proposals and proof_comment) and do not modify workspace files until the user finishes the session.`,
           },
         ],
         details: {
@@ -477,7 +478,7 @@ export default function (pi: ExtensionAPI) {
     promptSnippet: "Post replies into comment threads in the active proof browser review session.",
     promptGuidelines: [
       "When responding to a proof-turn message, call proof_respond with a reply for every pending threadId.",
-      "To propose an applicable code change inside a thread, attach a proposal: use kind 'patch' with exact oldText and newText from the chunk's current content for surgical edits, or kind 'replace_chunk' (with mode 'diff' or 'new') to replace the entire chunk.",
+      "While a proof session is open, keep all code edits as inline proposals inside proof (kind 'patch' with exact oldText and newText from the chunk's current content, or kind 'replace_chunk' with mode 'diff' or 'new') — do not edit workspace files on disk until the session finishes.",
     ],
     parameters: Type.Object({
       responses: Type.Array(
